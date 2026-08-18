@@ -29,9 +29,9 @@ import { FloatingVideo } from './components/FloatingVideo';
 import { VideoPlayer } from './components/VideoPlayer';
 import { GalleryBridge } from './components/GalleryBridge';
 import { useWebRTC } from './hooks/useWebRTC';
-import { LocalNotifications } from '@capacitor/local-notifications';
-import { Filesystem, Directory } from '@capacitor/filesystem';
-import { registerPlugin } from '@capacitor/core';
+// import { LocalNotifications } from '@capacitor/local-notifications';
+// import { Filesystem, Directory } from '@capacitor/filesystem';
+// import { registerPlugin } from '@capacitor/core';
 
 interface PipPluginType {
   enterPip(): Promise<{ success: boolean }>;
