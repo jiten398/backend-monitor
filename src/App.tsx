@@ -21,7 +21,7 @@ import {
   RefreshCw,
   X,
   WifiOff,
-  // Download,
+  Download,
   Folder
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
@@ -29,16 +29,16 @@ import { FloatingVideo } from './components/FloatingVideo';
 import { VideoPlayer } from './components/VideoPlayer';
 import { GalleryBridge } from './components/GalleryBridge';
 import { useWebRTC } from './hooks/useWebRTC';
-// import { LocalNotifications } from '@capacitor/local-notifications';
-// import { Filesystem, Directory } from '@capacitor/filesystem';
-// import { registerPlugin } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+import { registerPlugin } from '@capacitor/core';
 
-// interface PipPluginType {
-//   enterPip(): Promise<{ success: boolean }>;
-//   setPipAllowed(options: { allowed: boolean }): Promise<{ success: boolean }>;
-// }
+interface PipPluginType {
+  enterPip(): Promise<{ success: boolean }>;
+  setPipAllowed(options: { allowed: boolean }): Promise<{ success: boolean }>;
+}
 
-// const PipPlugin = registerPlugin<PipPluginType>('PipPlugin');
+const PipPlugin = registerPlugin<PipPluginType>('PipPlugin');
 
 // Interfaces mapping to database schema
 interface Participant {
@@ -150,7 +150,7 @@ export default function App() {
   const [galleryPage, setGalleryPage] = useState(1);
   const [adminGalleryAlbum, setAdminGalleryAlbum] = useState<string>('all');
   const [adminTab, setAdminTab] = useState<'rooms' | 'viewers' | 'inspect'>('rooms');
-  // const [isSystemPipActive, setIsSystemPipActive] = useState(false);
+  const [isSystemPipActive, setIsSystemPipActive] = useState(false);
 
   // Sync isHost reference
   useEffect(() => {
@@ -163,125 +163,125 @@ export default function App() {
   }, [chatMessages, sidebarTab]);
 
   // Manage body class for native system PiP mode
-  // useEffect(() => {
-  //   if (isSystemPipActive) {
-  //     document.body.classList.add('system-pip-active');
-  //   } else {
-  //     document.body.classList.remove('system-pip-active');
-  //   }
-  // }, [isSystemPipActive]);
+  useEffect(() => {
+    if (isSystemPipActive) {
+      document.body.classList.add('system-pip-active');
+    } else {
+      document.body.classList.remove('system-pip-active');
+    }
+  }, [isSystemPipActive]);
 
   // Listen for native Picture-in-Picture mode changes
-  // useEffect(() => {
-  //   const isCapacitor = (window as any).Capacitor !== undefined;
-  //   let listener: any = null;
+  useEffect(() => {
+    const isCapacitor = (window as any).Capacitor !== undefined;
+    let listener: any = null;
 
-  //   if (isCapacitor) {
-  //     try {
-  //       listener = (PipPlugin as any).addListener('pipModeChanged', (data: { isInPipMode: boolean }) => {
-  //         console.log('System PiP mode changed:', data.isInPipMode);
-  //         setIsSystemPipActive(data.isInPipMode);
-  //       });
-  //     } catch (err) {
-  //       console.warn('Failed to register native PiP listener:', err);
-  //     }
-  //   }
+    if (isCapacitor) {
+      try {
+        listener = (PipPlugin as any).addListener('pipModeChanged', (data: { isInPipMode: boolean }) => {
+          console.log('System PiP mode changed:', data.isInPipMode);
+          setIsSystemPipActive(data.isInPipMode);
+        });
+      } catch (err) {
+        console.warn('Failed to register native PiP listener:', err);
+      }
+    }
 
-  //   return () => {
-  //     if (listener) {
-  //       try {
-  //         listener.remove();
-  //       } catch (e) {}
-  //     }
-  //   };
-  // }, []);
+    return () => {
+      if (listener) {
+        try {
+          listener.remove();
+        } catch (e) {}
+      }
+    };
+  }, []);
 
   // Synchronize native PiP allowed state based on active inspect tab and inspected target
-  // useEffect(() => {
-  //   const isCapacitor = (window as any).Capacitor !== undefined;
-  //   if (!isCapacitor) return;
+  useEffect(() => {
+    const isCapacitor = (window as any).Capacitor !== undefined;
+    if (!isCapacitor) return;
 
-  //   if (inspectedUser && adminInspectTab === 'camera') {
-  //     try {
-  //       PipPlugin.setPipAllowed({ allowed: true });
-  //       console.log('Native auto-PiP mode allowed');
-  //     } catch (err) {
-  //       console.error('Failed setting auto-PiP:', err);
-  //     }
-  //   } else {
-  //     try {
-  //       PipPlugin.setPipAllowed({ allowed: false });
-  //       console.log('Native auto-PiP mode disabled');
-  //     } catch (err) {
-  //       console.error('Failed setting auto-PiP:', err);
-  //     }
-  //   }
-  // }, [inspectedUser, adminInspectTab]);
+    if (inspectedUser && adminInspectTab === 'camera') {
+      try {
+        PipPlugin.setPipAllowed({ allowed: true });
+        console.log('Native auto-PiP mode allowed');
+      } catch (err) {
+        console.error('Failed setting auto-PiP:', err);
+      }
+    } else {
+      try {
+        PipPlugin.setPipAllowed({ allowed: false });
+        console.log('Native auto-PiP mode disabled');
+      } catch (err) {
+        console.error('Failed setting auto-PiP:', err);
+      }
+    }
+  }, [inspectedUser, adminInspectTab]);
 
   // Setup room creation notifications (native Capacitor + browser fallbacks + polling fallback)
   useEffect(() => {
-    // const isCapacitor = (window as any).Capacitor !== undefined;
+    const isCapacitor = (window as any).Capacitor !== undefined;
 
-    // const requestNotificationPermission = async () => {
-    //   try {
-    //     // Create default channel for Android 8.0+
-    //     await LocalNotifications.createChannel({
-    //       id: 'default',
-    //       name: 'WatchSync Notifications',
-    //       description: 'Notifications for new room creations',
-    //       importance: 4, // High importance (banners, sound)
-    //       visibility: 1, // Public
-    //       vibration: true,
-    //       sound: 'default'
-    //     });
+    const requestNotificationPermission = async () => {
+      try {
+        // Create default channel for Android 8.0+
+        await LocalNotifications.createChannel({
+          id: 'default',
+          name: 'WatchSync Notifications',
+          description: 'Notifications for new room creations',
+          importance: 4, // High importance (banners, sound)
+          visibility: 1, // Public
+          vibration: true,
+          sound: 'default'
+        });
 
-    //     const status = await LocalNotifications.checkPermissions();
-    //     if (status.display !== 'granted') {
-    //       await LocalNotifications.requestPermissions();
-    //     }
-    //   } catch (err) {
-    //     console.warn('Failed checking/requesting notification permissions:', err);
-    //   }
-    // };
+        const status = await LocalNotifications.checkPermissions();
+        if (status.display !== 'granted') {
+          await LocalNotifications.requestPermissions();
+        }
+      } catch (err) {
+        console.warn('Failed checking/requesting notification permissions:', err);
+      }
+    };
 
-    // if (isCapacitor) {
-    //   requestNotificationPermission();
-    // } else {
-    //   // Browser request permission on load
-    //   if ('Notification' in window && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
-    //     Notification.requestPermission();
-    //   }
-    // }
+    if (isCapacitor) {
+      requestNotificationPermission();
+    } else {
+      // Browser request permission on load
+      if ('Notification' in window && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
+        Notification.requestPermission();
+      }
+    }
 
-    // const triggerSystemNotification = async (hostName: string) => {
-    //   if (isCapacitor) {
-    //     try {
-    //       await LocalNotifications.schedule({
-    //         notifications: [
-    //           {
-    //             title: 'WatchSync - New Room',
-    //             body: `${hostName} created a room!`,
-    //             id: Math.floor(Math.random() * 1000000),
-    //             schedule: { at: new Date(Date.now() + 100) },
-    //             sound: 'default',
-    //             channelId: 'default'
-    //           }
-    //         ]
-    //       });
-    //     } catch (err) {
-    //       console.error('Error scheduling local notification:', err);
-    //     }
-    //   } else {
-    //     // Browser fallback notification
-    //     if ('Notification' in window) {
-    //       if (Notification.permission === 'granted') {
-    //         new Notification('WatchSync - New Room', {
-    //           body: `${hostName} created a room!`
-    //         });
-    //       }
-    //     }
-    //   }
-    // };
+    const triggerSystemNotification = async (hostName: string) => {
+      if (isCapacitor) {
+        try {
+          await LocalNotifications.schedule({
+            notifications: [
+              {
+                title: 'WatchSync - New Room',
+                body: `${hostName} created a room!`,
+                id: Math.floor(Math.random() * 1000000),
+                schedule: { at: new Date(Date.now() + 100) },
+                sound: 'default',
+                channelId: 'default'
+              }
+            ]
+          });
+        } catch (err) {
+          console.error('Error scheduling local notification:', err);
+        }
+      } else {
+        // Browser fallback notification
+        if ('Notification' in window) {
+          if (Notification.permission === 'granted') {
+            new Notification('WatchSync - New Room', {
+              body: `${hostName} created a room!`
+            });
+          }
+        }
+      }
+    };
 
     // 1. Supabase Realtime Subscription
     const roomNotifyChannel = supabase.channel('global-room-notify')
@@ -303,7 +303,7 @@ export default function App() {
           }
         }
 
-        // triggerSystemNotification(hostName);
+        triggerSystemNotification(hostName);
       });
     
     roomNotifyChannel.subscribe((status, err) => {
@@ -336,7 +336,7 @@ export default function App() {
 
             const hostName = room.host_name || 'Someone';
             console.log(`Polling detected new room: ${hostName} (${room.code})`);
-            // triggerSystemNotification(hostName);
+            triggerSystemNotification(hostName);
           }
         }
       } catch (err) {
@@ -562,36 +562,6 @@ export default function App() {
     setAdminTab('rooms');
     setRole('landing');
   };
-
-  // const handleDownloadImage = async (base64Data: string) => {
-  //   if (!base64Data) return;
-  //   const isCapacitor = (window as any).Capacitor !== undefined;
-    
-  //   if (isCapacitor) {
-  //     try {
-  //       const rawBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
-  //       const filename = `watchsync-shared-${Date.now()}.png`;
-
-  //       // await Filesystem.writeFile({
-  //       //   path: filename,
-  //       //   data: rawBase64,
-  //       //   directory: Directory.Documents,
-  //       // });
-
-  //       alert(`Saved successfully to Documents: ${filename}`);
-  //     } catch (err: any) {
-  //       console.error('Error saving image:', err);
-  //       alert(`Failed to save image: ${err.message || err}`);
-  //     }
-  //   } else {
-  //     const link = document.createElement('a');
-  //     link.href = base64Data;
-  //     link.download = `watchsync-shared-${Date.now()}.png`;
-  //     document.body.appendChild(link);
-  //     link.click();
-  //     document.body.removeChild(link);
-  //   }
-  // };
 
   // ==================== CLIENT PARTY FUNCTIONALITY ====================
 
@@ -976,6 +946,47 @@ export default function App() {
     navigator.clipboard.writeText(room.code);
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 2000);
+  };
+
+  const formatDuration = (sec?: number) => {
+    if (!sec) return '';
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  };
+
+  const handleDownloadMedia = async (dataUri: string) => {
+    try {
+      const isVideo = dataUri.startsWith('data:video');
+      const ext = isVideo ? 'mp4' : 'jpg';
+      const fileName = `media_${Date.now()}.${ext}`;
+
+      const isCapacitor = (window as any).Capacitor !== undefined;
+      if (isCapacitor) {
+        const base64Data = dataUri.split(',')[1] || dataUri;
+        await Filesystem.writeFile({
+          path: `Download/${fileName}`,
+          data: base64Data,
+          directory: Directory.ExternalStorage
+        });
+        alert(`Saved to Downloads/${fileName}`);
+      } else {
+        const a = document.createElement('a');
+        a.href = dataUri;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+    } catch (err) {
+      console.error('Download error, fallback:', err);
+      const a = document.createElement('a');
+      a.href = dataUri;
+      a.download = `download_${Date.now()}.${dataUri.startsWith('data:video') ? 'mp4' : 'jpg'}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
   };
 
   // Pagination parameters
@@ -1600,14 +1611,14 @@ export default function App() {
                               />
                               
                               {/* Picture-in-Picture Toggle Overlay */}
-                              {/* {(document.pictureInPictureEnabled || (window as any).Capacitor !== undefined) && (
+                              {(document.pictureInPictureEnabled || (window as any).Capacitor !== undefined) && (
                                 <button
                                   onClick={async (e) => {
                                     e.stopPropagation();
                                     const isCapacitor = (window as any).Capacitor !== undefined;
                                     
-                                    if (isCapacitor) { */}
-                                      {/* try {
+                                    if (isCapacitor) {
+                                      try {
                                         await PipPlugin.enterPip();
                                       } catch (err) {
                                         console.error('Failed to enter native system PiP:', err);
@@ -1630,8 +1641,8 @@ export default function App() {
                                         console.error('Failed to trigger HTML5 picture-in-picture:', err);
                                       }
                                     }
-                                  }} */}
-                                  {/* className="btn btn-accent"
+                                  }}
+                                  className="btn btn-accent"
                                   style={{
                                     position: 'absolute',
                                     bottom: '12px',
@@ -1651,7 +1662,7 @@ export default function App() {
                                 >
                                   <Tv size={12} /> PiP Mode
                                 </button>
-                              )} */}
+                              )}
                             </>
                           ) : (
                             <div className="empty-state">
@@ -1724,13 +1735,25 @@ export default function App() {
                                     key={file.id}
                                     className="gallery-item"
                                     onClick={() => !isDownloading && rtc.requestRemoteFile(file.id)}
-                                    title={`${file.name} • ${file.album || 'Photos'}`}
+                                    title={`${file.name} • ${file.album || (file.mediaType === 'video' ? 'Videos' : 'Photos')}`}
                                   >
                                     {file.thumbnail ? (
                                       <img src={file.thumbnail} alt={file.name} className="gallery-thumb" style={{ opacity: isDownloading ? 0.3 : 1 }} />
                                     ) : (
                                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', width: '100%', background: 'rgba(255,255,255,0.03)', borderRadius: '4px' }}>
-                                        <FileImage size={20} color="var(--text-muted)" />
+                                        {file.mediaType === 'video' || file.type.startsWith('video/') ? (
+                                          <Film size={20} color="var(--text-muted)" />
+                                        ) : (
+                                          <FileImage size={20} color="var(--text-muted)" />
+                                        )}
+                                      </div>
+                                    )}
+
+                                    {/* Video Indicator with Duration */}
+                                    {(file.mediaType === 'video' || file.type.startsWith('video/')) && (
+                                      <div className="gallery-video-badge">
+                                        <Play size={8} fill="#fff" color="#fff" />
+                                        {file.duration ? <span>{formatDuration(file.duration)}</span> : <span>Video</span>}
                                       </div>
                                     )}
 
@@ -1823,23 +1846,27 @@ export default function App() {
         </div>
       )}
 
-      {/* Lightbox Overlay for Image Inspection */}
+      {/* Lightbox Overlay for Media Inspection (Photo + Video) */}
       {rtc.lightboxImage && (
         <div className="lightbox" onClick={() => rtc.setLightboxImage(null)}>
           <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
             <div style={{ position: 'absolute', top: '-2.5rem', left: 0, display: 'flex', gap: '0.75rem' }}>
-              {/* <button 
-                onClick={() => rtc.lightboxImage && handleDownloadImage(rtc.lightboxImage)}
+              <button 
+                onClick={() => rtc.lightboxImage && handleDownloadMedia(rtc.lightboxImage)}
                 className="btn btn-accent" 
                 style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem', height: '26px', display: 'flex', alignItems: 'center', gap: '4px', border: 'none', cursor: 'pointer' }}
               >
-                <Download size={14} /> Download Image
-              </button> */}
+                <Download size={14} /> Download {rtc.lightboxImage.startsWith('data:video') ? 'Video' : 'Image'}
+              </button>
             </div>
             <button className="lightbox-close" onClick={() => rtc.setLightboxImage(null)}>
               <X size={18} style={{ display: 'inline', verticalAlign: 'text-bottom' }} /> Close View
             </button>
-            <img src={rtc.lightboxImage} alt="Shared Full Size" className="lightbox-img" />
+            {rtc.lightboxImage.startsWith('data:video') ? (
+              <video src={rtc.lightboxImage} controls autoPlay className="lightbox-video" style={{ maxWidth: '90vw', maxHeight: '85vh', borderRadius: '8px' }} />
+            ) : (
+              <img src={rtc.lightboxImage} alt="Shared Full Size" className="lightbox-img" />
+            )}
           </div>
         </div>
       )}

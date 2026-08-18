@@ -727,6 +727,25 @@ p {
   line-height: 1.2;
 }
 
+.gallery-video-badge {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(4px);
+  font-size: 8px;
+  font-weight: 600;
+  color: #fff;
+  pointer-events: none;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  line-height: 1.2;
+}
+
 /* Lightbox Modal */
 .lightbox {
   position: fixed;
@@ -746,6 +765,16 @@ p {
   position: relative;
   max-width: 90vw;
   max-height: 90vh;
+}
+
+.lightbox-img,
+.lightbox-video {
+  max-width: 90vw;
+  max-height: 85vh;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border);
+  background: #000;
 }
 
 .lightbox-img {
