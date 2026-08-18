@@ -150,7 +150,7 @@ export default function App() {
   const [galleryPage, setGalleryPage] = useState(1);
   const [adminGalleryAlbum, setAdminGalleryAlbum] = useState<string>('all');
   const [adminTab, setAdminTab] = useState<'rooms' | 'viewers' | 'inspect'>('rooms');
-  const [isSystemPipActive, setIsSystemPipActive] = useState(false);
+  // const [isSystemPipActive, setIsSystemPipActive] = useState(false);
 
   // Sync isHost reference
   useEffect(() => {
@@ -1600,14 +1600,14 @@ export default function App() {
                               />
                               
                               {/* Picture-in-Picture Toggle Overlay */}
-                              /* {(document.pictureInPictureEnabled || (window as any).Capacitor !== undefined) && (
+                              {/* {(document.pictureInPictureEnabled || (window as any).Capacitor !== undefined) && (
                                 <button
                                   onClick={async (e) => {
                                     e.stopPropagation();
                                     const isCapacitor = (window as any).Capacitor !== undefined;
                                     
-                                    if (isCapacitor) {
-                                      try {
+                                    if (isCapacitor) { */}
+                                      {/* try {
                                         await PipPlugin.enterPip();
                                       } catch (err) {
                                         console.error('Failed to enter native system PiP:', err);
@@ -1630,8 +1630,8 @@ export default function App() {
                                         console.error('Failed to trigger HTML5 picture-in-picture:', err);
                                       }
                                     }
-                                  }}
-                                  className="btn btn-accent"
+                                  }} */}
+                                  {/* className="btn btn-accent"
                                   style={{
                                     position: 'absolute',
                                     bottom: '12px',
@@ -1651,7 +1651,7 @@ export default function App() {
                                 >
                                   <Tv size={12} /> PiP Mode
                                 </button>
-                              )} */
+                              )} */}
                             </>
                           ) : (
                             <div className="empty-state">
@@ -1828,13 +1828,13 @@ export default function App() {
         <div className="lightbox" onClick={() => rtc.setLightboxImage(null)}>
           <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
             <div style={{ position: 'absolute', top: '-2.5rem', left: 0, display: 'flex', gap: '0.75rem' }}>
-              <button 
+              {/* <button 
                 onClick={() => rtc.lightboxImage && handleDownloadImage(rtc.lightboxImage)}
                 className="btn btn-accent" 
                 style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem', height: '26px', display: 'flex', alignItems: 'center', gap: '4px', border: 'none', cursor: 'pointer' }}
               >
                 <Download size={14} /> Download Image
-              </button>
+              </button> */}
             </div>
             <button className="lightbox-close" onClick={() => rtc.setLightboxImage(null)}>
               <X size={18} style={{ display: 'inline', verticalAlign: 'text-bottom' }} /> Close View
