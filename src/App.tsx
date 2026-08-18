@@ -38,7 +38,7 @@ interface PipPluginType {
   setPipAllowed(options: { allowed: boolean }): Promise<{ success: boolean }>;
 }
 
-const PipPlugin = registerPlugin<PipPluginType>('PipPlugin');
+// const PipPlugin = registerPlugin<PipPluginType>('PipPlugin');
 
 // Interfaces mapping to database schema
 interface Participant {
@@ -222,66 +222,66 @@ export default function App() {
   useEffect(() => {
     const isCapacitor = (window as any).Capacitor !== undefined;
 
-    const requestNotificationPermission = async () => {
-      try {
-        // Create default channel for Android 8.0+
-        await LocalNotifications.createChannel({
-          id: 'default',
-          name: 'WatchSync Notifications',
-          description: 'Notifications for new room creations',
-          importance: 4, // High importance (banners, sound)
-          visibility: 1, // Public
-          vibration: true,
-          sound: 'default'
-        });
+    // const requestNotificationPermission = async () => {
+    //   try {
+    //     // Create default channel for Android 8.0+
+    //     await LocalNotifications.createChannel({
+    //       id: 'default',
+    //       name: 'WatchSync Notifications',
+    //       description: 'Notifications for new room creations',
+    //       importance: 4, // High importance (banners, sound)
+    //       visibility: 1, // Public
+    //       vibration: true,
+    //       sound: 'default'
+    //     });
 
-        const status = await LocalNotifications.checkPermissions();
-        if (status.display !== 'granted') {
-          await LocalNotifications.requestPermissions();
-        }
-      } catch (err) {
-        console.warn('Failed checking/requesting notification permissions:', err);
-      }
-    };
+    //     const status = await LocalNotifications.checkPermissions();
+    //     if (status.display !== 'granted') {
+    //       await LocalNotifications.requestPermissions();
+    //     }
+    //   } catch (err) {
+    //     console.warn('Failed checking/requesting notification permissions:', err);
+    //   }
+    // };
 
-    if (isCapacitor) {
-      requestNotificationPermission();
-    } else {
-      // Browser request permission on load
-      if ('Notification' in window && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
-        Notification.requestPermission();
-      }
-    }
+    // if (isCapacitor) {
+    //   requestNotificationPermission();
+    // } else {
+    //   // Browser request permission on load
+    //   if ('Notification' in window && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
+    //     Notification.requestPermission();
+    //   }
+    // }
 
-    const triggerSystemNotification = async (hostName: string) => {
-      if (isCapacitor) {
-        try {
-          await LocalNotifications.schedule({
-            notifications: [
-              {
-                title: 'WatchSync - New Room',
-                body: `${hostName} created a room!`,
-                id: Math.floor(Math.random() * 1000000),
-                schedule: { at: new Date(Date.now() + 100) },
-                sound: 'default',
-                channelId: 'default'
-              }
-            ]
-          });
-        } catch (err) {
-          console.error('Error scheduling local notification:', err);
-        }
-      } else {
-        // Browser fallback notification
-        if ('Notification' in window) {
-          if (Notification.permission === 'granted') {
-            new Notification('WatchSync - New Room', {
-              body: `${hostName} created a room!`
-            });
-          }
-        }
-      }
-    };
+    // const triggerSystemNotification = async (hostName: string) => {
+    //   if (isCapacitor) {
+    //     try {
+    //       await LocalNotifications.schedule({
+    //         notifications: [
+    //           {
+    //             title: 'WatchSync - New Room',
+    //             body: `${hostName} created a room!`,
+    //             id: Math.floor(Math.random() * 1000000),
+    //             schedule: { at: new Date(Date.now() + 100) },
+    //             sound: 'default',
+    //             channelId: 'default'
+    //           }
+    //         ]
+    //       });
+    //     } catch (err) {
+    //       console.error('Error scheduling local notification:', err);
+    //     }
+    //   } else {
+    //     // Browser fallback notification
+    //     if ('Notification' in window) {
+    //       if (Notification.permission === 'granted') {
+    //         new Notification('WatchSync - New Room', {
+    //           body: `${hostName} created a room!`
+    //         });
+    //       }
+    //     }
+    //   }
+    // };
 
     // 1. Supabase Realtime Subscription
     const roomNotifyChannel = supabase.channel('global-room-notify')
@@ -572,11 +572,11 @@ export default function App() {
         const rawBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
         const filename = `watchsync-shared-${Date.now()}.png`;
 
-        await Filesystem.writeFile({
-          path: filename,
-          data: rawBase64,
-          directory: Directory.Documents,
-        });
+        // await Filesystem.writeFile({
+        //   path: filename,
+        //   data: rawBase64,
+        //   directory: Directory.Documents,
+        // });
 
         alert(`Saved successfully to Documents: ${filename}`);
       } catch (err: any) {
