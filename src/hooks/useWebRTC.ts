@@ -8,6 +8,8 @@ export interface GalleryFile {
   size: number;
   thumbnail: string; // Base64 low-res thumbnail
   data?: string;     // Base64 full file data (only present on owner's side)
+  album?: string;    // Album/folder category name (Screenshots, WhatsApp, Camera, Downloads, etc.)
+  creationTime?: number;
 }
 
 interface WebRTCHookParams {
@@ -155,7 +157,9 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
         name: f.name,
         type: f.type,
         size: f.size,
-        thumbnail: f.thumbnail
+        thumbnail: f.thumbnail,
+        album: f.album,
+        creationTime: f.creationTime
       }));
       
       if (list.length === 0) {

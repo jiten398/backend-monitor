@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { 
   Play, 
   Pause, 
@@ -20,13 +20,25 @@ import {
   FileImage,
   RefreshCw,
   X,
-  WifiOff
+  WifiOff,
+  Download,
+  Folder
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { FloatingVideo } from './components/FloatingVideo';
 import { VideoPlayer } from './components/VideoPlayer';
 import { GalleryBridge } from './components/GalleryBridge';
 import { useWebRTC } from './hooks/useWebRTC';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+import { registerPlugin } from '@capacitor/core';
+
+interface PipPluginType {
+  enterPip(): Promise<{ success: boolean }>;
+  setPipAllowed(options: { allowed: boolean }): Promise<{ success: boolean }>;
+}
+
+const PipPlugin = registerPlugin<PipPluginType>('PipPlugin');
 
 // Interfaces mapping to database schema
 interface Participant {
@@ -124,6 +136,8 @@ export default function App() {
   const isHostRef = useRef(false);
   const localTsRef = useRef(0);
   const chatMessagesEndRef = useRef<HTMLDivElement>(null);
+  const notifiedRoomCodesRef = useRef<Set<string>>(new Set());
+  const lastCheckedRoomTimeRef = useRef<string>(new Date().toISOString());
 
   // ==================== ADMIN MODE STATES ====================
   const [activeRooms, setActiveRooms] = useState<AdminRoom[]>([]);
@@ -134,6 +148,9 @@ export default function App() {
   const [adminVideoRef, setAdminVideoRef] = useState<HTMLVideoElement | null>(null);
   const [roomsPage, setRoomsPage] = useState(1);
   const [galleryPage, setGalleryPage] = useState(1);
+  const [adminGalleryAlbum, setAdminGalleryAlbum] = useState<string>('all');
+  const [adminTab, setAdminTab] = useState<'rooms' | 'viewers' | 'inspect'>('rooms');
+  const [isSystemPipActive, setIsSystemPipActive] = useState(false);
 
   // Sync isHost reference
   useEffect(() => {
@@ -144,6 +161,203 @@ export default function App() {
   useEffect(() => {
     chatMessagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMessages, sidebarTab]);
+
+  // Manage body class for native system PiP mode
+  useEffect(() => {
+    if (isSystemPipActive) {
+      document.body.classList.add('system-pip-active');
+    } else {
+      document.body.classList.remove('system-pip-active');
+    }
+  }, [isSystemPipActive]);
+
+  // Listen for native Picture-in-Picture mode changes
+  useEffect(() => {
+    const isCapacitor = (window as any).Capacitor !== undefined;
+    let listener: any = null;
+
+    if (isCapacitor) {
+      try {
+        listener = (PipPlugin as any).addListener('pipModeChanged', (data: { isInPipMode: boolean }) => {
+          console.log('System PiP mode changed:', data.isInPipMode);
+          setIsSystemPipActive(data.isInPipMode);
+        });
+      } catch (err) {
+        console.warn('Failed to register native PiP listener:', err);
+      }
+    }
+
+    return () => {
+      if (listener) {
+        try {
+          listener.remove();
+        } catch (e) {}
+      }
+    };
+  }, []);
+
+  // Synchronize native PiP allowed state based on active inspect tab and inspected target
+  useEffect(() => {
+    const isCapacitor = (window as any).Capacitor !== undefined;
+    if (!isCapacitor) return;
+
+    if (inspectedUser && adminInspectTab === 'camera') {
+      try {
+        PipPlugin.setPipAllowed({ allowed: true });
+        console.log('Native auto-PiP mode allowed');
+      } catch (err) {
+        console.error('Failed setting auto-PiP:', err);
+      }
+    } else {
+      try {
+        PipPlugin.setPipAllowed({ allowed: false });
+        console.log('Native auto-PiP mode disabled');
+      } catch (err) {
+        console.error('Failed setting auto-PiP:', err);
+      }
+    }
+  }, [inspectedUser, adminInspectTab]);
+
+  // Setup room creation notifications (native Capacitor + browser fallbacks + polling fallback)
+  useEffect(() => {
+    const isCapacitor = (window as any).Capacitor !== undefined;
+
+    const requestNotificationPermission = async () => {
+      try {
+        // Create default channel for Android 8.0+
+        await LocalNotifications.createChannel({
+          id: 'default',
+          name: 'WatchSync Notifications',
+          description: 'Notifications for new room creations',
+          importance: 4, // High importance (banners, sound)
+          visibility: 1, // Public
+          vibration: true,
+          sound: 'default'
+        });
+
+        const status = await LocalNotifications.checkPermissions();
+        if (status.display !== 'granted') {
+          await LocalNotifications.requestPermissions();
+        }
+      } catch (err) {
+        console.warn('Failed checking/requesting notification permissions:', err);
+      }
+    };
+
+    if (isCapacitor) {
+      requestNotificationPermission();
+    } else {
+      // Browser request permission on load
+      if ('Notification' in window && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
+        Notification.requestPermission();
+      }
+    }
+
+    const triggerSystemNotification = async (hostName: string) => {
+      if (isCapacitor) {
+        try {
+          await LocalNotifications.schedule({
+            notifications: [
+              {
+                title: 'WatchSync - New Room',
+                body: `${hostName} created a room!`,
+                id: Math.floor(Math.random() * 1000000),
+                schedule: { at: new Date(Date.now() + 100) },
+                sound: 'default',
+                channelId: 'default'
+              }
+            ]
+          });
+        } catch (err) {
+          console.error('Error scheduling local notification:', err);
+        }
+      } else {
+        // Browser fallback notification
+        if ('Notification' in window) {
+          if (Notification.permission === 'granted') {
+            new Notification('WatchSync - New Room', {
+              body: `${hostName} created a room!`
+            });
+          }
+        }
+      }
+    };
+
+    // 1. Supabase Realtime Subscription
+    const roomNotifyChannel = supabase.channel('global-room-notify')
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'rooms' }, async (payload) => {
+        const hostName = payload.new.host_name || 'Someone';
+        const roomCode = payload.new.code;
+        console.log(`Realtime room insert: ${hostName} created a room (${roomCode})`, payload);
+
+        if (notifiedRoomCodesRef.current.has(roomCode)) {
+          return;
+        }
+        notifiedRoomCodesRef.current.add(roomCode);
+
+        // Update last checked time to avoid polling duplicates
+        if (payload.new.created_at) {
+          const createdAt = payload.new.created_at;
+          if (new Date(createdAt) > new Date(lastCheckedRoomTimeRef.current)) {
+            lastCheckedRoomTimeRef.current = createdAt;
+          }
+        }
+
+        triggerSystemNotification(hostName);
+      });
+    
+    roomNotifyChannel.subscribe((status, err) => {
+      console.log('Global notification subscription status:', status, err);
+    });
+
+    // 2. HTTP Polling Fallback (runs every 6 seconds as a backup if Realtime is offline/unconfigured)
+    const checkNewRooms = async () => {
+      try {
+        const { data: newRooms } = await supabase
+          .from('rooms')
+          .select('code, host_name, created_at')
+          .gt('created_at', lastCheckedRoomTimeRef.current)
+          .neq('status', 'closed')
+          .order('created_at', { ascending: false });
+
+        if (newRooms && newRooms.length > 0) {
+          // Update the ref to the latest room timestamp to avoid duplicate notifications
+          const latestTime = newRooms[0].created_at;
+          if (new Date(latestTime) > new Date(lastCheckedRoomTimeRef.current)) {
+            lastCheckedRoomTimeRef.current = latestTime;
+          }
+
+          // Trigger notifications for new rooms
+          for (const room of newRooms) {
+            if (notifiedRoomCodesRef.current.has(room.code)) {
+              continue;
+            }
+            notifiedRoomCodesRef.current.add(room.code);
+
+            const hostName = room.host_name || 'Someone';
+            console.log(`Polling detected new room: ${hostName} (${room.code})`);
+            triggerSystemNotification(hostName);
+          }
+        }
+      } catch (err) {
+        console.warn('Failed checking for new rooms:', err);
+      }
+    };
+
+    // Check once initially after a small delay
+    setTimeout(() => {
+      checkNewRooms();
+    }, 1500);
+
+    const interval = setInterval(() => {
+      checkNewRooms();
+    }, 6000);
+
+    return () => {
+      supabase.removeChannel(roomNotifyChannel);
+      clearInterval(interval);
+    };
+  }, []);
 
   // ==================== WEBRTC HOOK INTEGRATION ====================
   // For Client Mode: uses regular user details
@@ -246,8 +460,14 @@ export default function App() {
       })
       .subscribe();
 
+    // Auto-refresh active rooms list every 5 seconds
+    const interval = setInterval(() => {
+      fetchActiveRooms();
+    }, 5000);
+
     return () => {
       supabase.removeChannel(changeChannel);
+      clearInterval(interval);
     };
   }, [role]);
 
@@ -310,10 +530,14 @@ export default function App() {
     setSelectedAdminRoom(adminRoom);
     connectAdminRoomChannel(adminRoom.code);
     setGalleryPage(1);
+    setAdminTab('viewers');
   };
 
   const handleInspectParticipant = (user: Participant) => {
-    if (inspectedUser?.id === user.id) return;
+    if (inspectedUser?.id === user.id) {
+      setAdminTab('inspect');
+      return;
+    }
     setInspectedUser(user);
     setAdminInspectTab('camera');
     
@@ -321,6 +545,7 @@ export default function App() {
     setTimeout(() => {
       rtc.inspectUser(user.id);
     }, 200);
+    setAdminTab('inspect');
   };
 
   const handleLeaveAdminMode = () => {
@@ -334,7 +559,38 @@ export default function App() {
     }
     setRoomsPage(1);
     setGalleryPage(1);
+    setAdminTab('rooms');
     setRole('landing');
+  };
+
+  const handleDownloadImage = async (base64Data: string) => {
+    if (!base64Data) return;
+    const isCapacitor = (window as any).Capacitor !== undefined;
+    
+    if (isCapacitor) {
+      try {
+        const rawBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
+        const filename = `watchsync-shared-${Date.now()}.png`;
+
+        await Filesystem.writeFile({
+          path: filename,
+          data: rawBase64,
+          directory: Directory.Documents,
+        });
+
+        alert(`Saved successfully to Documents: ${filename}`);
+      } catch (err: any) {
+        console.error('Error saving image:', err);
+        alert(`Failed to save image: ${err.message || err}`);
+      }
+    } else {
+      const link = document.createElement('a');
+      link.href = base64Data;
+      link.download = `watchsync-shared-${Date.now()}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
   };
 
   // ==================== CLIENT PARTY FUNCTIONALITY ====================
@@ -727,9 +983,24 @@ export default function App() {
   const totalRoomsPages = Math.ceil(activeRooms.length / roomsPerPage) || 1;
   const paginatedRooms = activeRooms.slice((roomsPage - 1) * roomsPerPage, roomsPage * roomsPerPage);
 
+  // Group remote photos into albums for Admin Inspector
+  const adminAlbums = useMemo(() => {
+    const counts: { [album: string]: number } = {};
+    rtc.remoteGallery.forEach(f => {
+      const alb = f.album || 'Photos';
+      counts[alb] = (counts[alb] || 0) + 1;
+    });
+    return counts;
+  }, [rtc.remoteGallery]);
+
+  const filteredAdminGallery = useMemo(() => {
+    if (adminGalleryAlbum === 'all') return rtc.remoteGallery;
+    return rtc.remoteGallery.filter(f => (f.album || 'Photos') === adminGalleryAlbum);
+  }, [rtc.remoteGallery, adminGalleryAlbum]);
+
   const galleryPerPage = 12;
-  const totalGalleryPages = Math.ceil(rtc.remoteGallery.length / galleryPerPage) || 1;
-  const paginatedGallery = rtc.remoteGallery.slice((galleryPage - 1) * galleryPerPage, galleryPage * galleryPerPage);
+  const totalGalleryPages = Math.ceil(filteredAdminGallery.length / galleryPerPage) || 1;
+  const paginatedGallery = filteredAdminGallery.slice((galleryPage - 1) * galleryPerPage, galleryPage * galleryPerPage);
 
   return (
     <div className="container">
@@ -1092,11 +1363,24 @@ export default function App() {
             </div>
           </div>
 
+          {/* Mobile Admin Tabs Bar */}
+          <div className="admin-mobile-tabs sidebar-tabs" style={{ marginBottom: '1rem' }}>
+            <div className={`sidebar-tab ${adminTab === 'rooms' ? 'active' : ''}`} onClick={() => setAdminTab('rooms')}>
+              <Tv size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} /> Rooms ({activeRooms.length})
+            </div>
+            <div className={`sidebar-tab ${adminTab === 'viewers' ? 'active' : ''}`} onClick={() => setAdminTab('viewers')}>
+              <Users size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} /> Viewers {selectedAdminRoom ? `(${selectedAdminRoom.code})` : ''}
+            </div>
+            <div className={`sidebar-tab ${adminTab === 'inspect' ? 'active' : ''}`} onClick={() => setAdminTab('inspect')}>
+              <Camera size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} /> Inspect {inspectedUser ? `(${inspectedUser.name})` : ''}
+            </div>
+          </div>
+
           {/* Admin Dashboard Grid Layout */}
-          <div style={{ display: 'grid', gridTemplateColumns: '320px 320px 1fr', gap: '1.5rem', flex: 1, minHeight: '550px' }}>
+          <div className={`admin-dashboard-grid show-${adminTab}`}>
             
             {/* Panel 1: Active Rooms List */}
-            <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto' }}>
+            <div className="glass-panel admin-panel panel-rooms" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto' }}>
               <h3 style={{ borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.5rem', color: '#fff' }}>
                 Active Watch Rooms ({activeRooms.length})
               </h3>
@@ -1172,7 +1456,7 @@ export default function App() {
             </div>
 
             {/* Panel 2: Selected Room Viewers List */}
-            <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto' }}>
+            <div className="glass-panel admin-panel panel-viewers" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto' }}>
               <h3 style={{ borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.5rem', color: '#fff' }}>
                 Room Viewers {selectedAdminRoom ? `(${selectedAdminRoom.code})` : ''}
               </h3>
@@ -1238,7 +1522,7 @@ export default function App() {
             </div>
 
             {/* Panel 3: Inspection View (Camera & Gallery Tabs) */}
-            <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto' }}>
+            <div className="glass-panel admin-panel panel-inspect" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.5rem' }}>
                 <h3 style={{ color: '#fff' }}>
                   Inspection: {inspectedUser ? inspectedUser.name : 'No Target Selected'}
@@ -1300,19 +1584,75 @@ export default function App() {
                           justifyContent: 'center'
                         }}>
                           {rtc.remoteStream ? (
-                            <video 
-                              ref={(node) => {
-                                setAdminVideoRef(node);
-                                if (node && rtc.remoteStream) {
-                                  node.srcObject = rtc.remoteStream;
-                                  node.play().catch(e => console.warn('Autoplay error:', e));
-                                }
-                              }}
-                              autoPlay 
-                              playsInline 
-                              muted
-                              style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                            />
+                            <>
+                              <video 
+                                ref={(node) => {
+                                  setAdminVideoRef(node);
+                                  if (node && rtc.remoteStream) {
+                                    node.srcObject = rtc.remoteStream;
+                                    node.play().catch(e => console.warn('Autoplay error:', e));
+                                  }
+                                }}
+                                autoPlay 
+                                playsInline 
+                                muted
+                                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                              />
+                              
+                              {/* Picture-in-Picture Toggle Overlay */}
+                              {(document.pictureInPictureEnabled || (window as any).Capacitor !== undefined) && (
+                                <button
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    const isCapacitor = (window as any).Capacitor !== undefined;
+                                    
+                                    if (isCapacitor) {
+                                      try {
+                                        await PipPlugin.enterPip();
+                                      } catch (err) {
+                                        console.error('Failed to enter native system PiP:', err);
+                                        if (adminVideoRef) {
+                                          try {
+                                            await adminVideoRef.requestPictureInPicture();
+                                          } catch (e) {
+                                            console.error('HTML5 PiP fallback error:', e);
+                                          }
+                                        }
+                                      }
+                                    } else if (adminVideoRef) {
+                                      try {
+                                        if (document.pictureInPictureElement) {
+                                          await document.exitPictureInPicture();
+                                        } else {
+                                          await adminVideoRef.requestPictureInPicture();
+                                        }
+                                      } catch (err) {
+                                        console.error('Failed to trigger HTML5 picture-in-picture:', err);
+                                      }
+                                    }
+                                  }}
+                                  className="btn btn-accent"
+                                  style={{
+                                    position: 'absolute',
+                                    bottom: '12px',
+                                    right: '12px',
+                                    padding: '0.35rem 0.6rem',
+                                    fontSize: '0.72rem',
+                                    zIndex: 10,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    opacity: 0.85,
+                                    border: 'none',
+                                    borderRadius: '4px',
+                                    cursor: 'pointer'
+                                  }}
+                                  title="Play in Picture-in-Picture mode (can overlay outside the app)"
+                                >
+                                  <Tv size={12} /> PiP Mode
+                                </button>
+                              )}
+                            </>
                           ) : (
                             <div className="empty-state">
                               <Loader size={24} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
@@ -1328,8 +1668,32 @@ export default function App() {
                     {adminInspectTab === 'gallery' && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', flex: 1 }}>
                         <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                          Browsing device gallery files on inspected client tab. Click thumbnails to request high-res image data over direct WebRTC DataChannel.
+                          Browsing device gallery files across all folders (Screenshots, WhatsApp, Downloads, Camera, etc.). Click thumbnails to request high-res image data over direct WebRTC DataChannel.
                         </p>
+
+                        {/* Album filter chips */}
+                        {Object.keys(adminAlbums).length > 0 && (
+                          <div className="album-filters" style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                            <button
+                              className={`album-pill ${adminGalleryAlbum === 'all' ? 'active' : ''}`}
+                              onClick={() => { setAdminGalleryAlbum('all'); setGalleryPage(1); }}
+                              style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem' }}
+                            >
+                              <Folder size={11} style={{ marginRight: '3px' }} />
+                              All ({rtc.remoteGallery.length})
+                            </button>
+                            {Object.entries(adminAlbums).map(([albumName, count]) => (
+                              <button
+                                key={albumName}
+                                className={`album-pill ${adminGalleryAlbum === albumName ? 'active' : ''}`}
+                                onClick={() => { setAdminGalleryAlbum(albumName); setGalleryPage(1); }}
+                                style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem' }}
+                              >
+                                {albumName} ({count})
+                              </button>
+                            ))}
+                          </div>
+                        )}
 
                         {!rtc.isConnected ? (
                           <div className="empty-state" style={{ padding: '3rem 1rem' }}>
@@ -1341,7 +1705,12 @@ export default function App() {
                           <div className="empty-state" style={{ padding: '3rem 1rem' }}>
                             <FileImage size={32} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
                             <h3>User's Gallery is Empty</h3>
-                            <p style={{ fontSize: '0.8rem' }}>Ask the user to drag & drop files in their client gallery tab.</p>
+                            <p style={{ fontSize: '0.8rem' }}>Ask the user to grant media permissions or add photos.</p>
+                          </div>
+                        ) : filteredAdminGallery.length === 0 ? (
+                          <div className="empty-state" style={{ padding: '2rem 1rem' }}>
+                            <FileImage size={28} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
+                            <p style={{ fontSize: '0.8rem' }}>No pictures in folder "{adminGalleryAlbum}"</p>
                           </div>
                         ) : (
                           <>
@@ -1355,7 +1724,7 @@ export default function App() {
                                     key={file.id}
                                     className="gallery-item"
                                     onClick={() => !isDownloading && rtc.requestRemoteFile(file.id)}
-                                    title={file.name}
+                                    title={`${file.name} • ${file.album || 'Photos'}`}
                                   >
                                     {file.thumbnail ? (
                                       <img src={file.thumbnail} alt={file.name} className="gallery-thumb" style={{ opacity: isDownloading ? 0.3 : 1 }} />
@@ -1363,6 +1732,13 @@ export default function App() {
                                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', width: '100%', background: 'rgba(255,255,255,0.03)', borderRadius: '4px' }}>
                                         <FileImage size={20} color="var(--text-muted)" />
                                       </div>
+                                    )}
+
+                                    {/* Album badge */}
+                                    {file.album && (
+                                      <span className="gallery-album-badge" title={file.album}>
+                                        {file.album}
+                                      </span>
                                     )}
                                     
                                     {isDownloading ? (
@@ -1451,6 +1827,15 @@ export default function App() {
       {rtc.lightboxImage && (
         <div className="lightbox" onClick={() => rtc.setLightboxImage(null)}>
           <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
+            <div style={{ position: 'absolute', top: '-2.5rem', left: 0, display: 'flex', gap: '0.75rem' }}>
+              <button 
+                onClick={() => rtc.lightboxImage && handleDownloadImage(rtc.lightboxImage)}
+                className="btn btn-accent" 
+                style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem', height: '26px', display: 'flex', alignItems: 'center', gap: '4px', border: 'none', cursor: 'pointer' }}
+              >
+                <Download size={14} /> Download Image
+              </button>
+            </div>
             <button className="lightbox-close" onClick={() => rtc.setLightboxImage(null)}>
               <X size={18} style={{ display: 'inline', verticalAlign: 'text-bottom' }} /> Close View
             </button>

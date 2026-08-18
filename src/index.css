@@ -671,6 +671,62 @@ p {
   cursor: pointer;
 }
 
+/* Album Filters & Badges */
+.album-filters {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.album-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  border-radius: 9999px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--glass-border);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.album-pill:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.album-pill.active {
+  background: var(--color-primary);
+  color: #fff;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 10px var(--color-primary-glow);
+}
+
+.gallery-album-badge {
+  position: absolute;
+  bottom: 3px;
+  left: 3px;
+  max-width: calc(100% - 6px);
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(4px);
+  font-size: 8px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.9);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  line-height: 1.2;
+}
+
 /* Lightbox Modal */
 .lightbox {
   position: fixed;
@@ -747,3 +803,140 @@ p {
   align-items: center;
   gap: 0.5rem;
 }
+
+/* Mobile responsive enhancements and Safe Area supports */
+body {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+@media (max-width: 768px) {
+  .container {
+    padding: 1rem 0.75rem;
+  }
+  
+  .glass-panel {
+    padding: 1.25rem 1rem;
+  }
+
+  .btn {
+    padding: 0.85rem 1.25rem; /* Better touch target */
+    font-size: 0.9rem;
+  }
+
+  h1 {
+    font-size: 1.85rem;
+  }
+
+  h2 {
+    font-size: 1.35rem;
+  }
+  
+  .dashboard-grid {
+    gap: 1.25rem;
+  }
+}
+
+/* Admin Dashboard Grid Layout (Desktop Default) */
+.admin-dashboard-grid {
+  display: grid;
+  grid-template-columns: 320px 320px 1fr;
+  gap: 1.5rem;
+  flex: 1;
+  min-height: 550px;
+}
+
+.admin-mobile-tabs {
+  display: none !important; /* hidden on desktop */
+}
+
+/* Admin Responsive overrides */
+@media (max-width: 1024px) {
+  .admin-mobile-tabs {
+    display: flex !important; /* visible on mobile/tablet */
+  }
+
+  .admin-dashboard-grid {
+    grid-template-columns: 1fr !important;
+    min-height: auto !important;
+    height: auto !important;
+    gap: 0 !important;
+  }
+
+  /* Force display: none to panels not selected on mobile */
+  .admin-dashboard-grid.show-rooms .admin-panel:not(.panel-rooms) {
+    display: none !important;
+  }
+  .admin-dashboard-grid.show-viewers .admin-panel:not(.panel-viewers) {
+    display: none !important;
+  }
+  .admin-dashboard-grid.show-inspect .admin-panel:not(.panel-inspect) {
+    display: none !important;
+  }
+  
+  /* Ensure visible panel takes appropriate layout size */
+  .admin-panel {
+    min-height: 500px;
+  }
+}
+
+/* Native System Picture-in-Picture CSS Layout Overrides */
+body.system-pip-active {
+  background: #000 !important;
+}
+
+body.system-pip-active .container {
+  padding: 0 !important;
+  margin: 0 !important;
+  max-width: 100vw !important;
+  width: 100vw !important;
+  height: 100vh !important;
+}
+
+body.system-pip-active .room-header,
+body.system-pip-active .admin-mobile-tabs,
+body.system-pip-active h1,
+body.system-pip-active h2,
+body.system-pip-active h3,
+body.system-pip-active p,
+body.system-pip-active .btn,
+body.system-pip-active .sidebar-tabs {
+  display: none !important;
+}
+
+body.system-pip-active .admin-dashboard-grid {
+  display: block !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  width: 100vw !important;
+  height: 100vh !important;
+}
+
+body.system-pip-active .admin-panel.panel-inspect {
+  display: flex !important;
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  z-index: 99999 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: #000 !important;
+}
+
+body.system-pip-active .admin-panel.panel-inspect .sidebar-tabs {
+  display: none !important;
+}
+
+body.system-pip-active .admin-panel.panel-inspect video {
+  display: block !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  object-fit: cover !important; /* fill the small overlay window! */
+}
+
+
+

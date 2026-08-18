@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { UploadCloud, Trash2, Image as ImageIcon, WifiOff, Eye, X, Loader } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { UploadCloud, Trash2, Image as ImageIcon, WifiOff, Eye, X, Loader, Folder } from 'lucide-react';
 import type { GalleryFile } from '../hooks/useWebRTC';
 
 interface GalleryBridgeProps {
@@ -28,8 +28,24 @@ export function GalleryBridge({
   isConnected
 }: GalleryBridgeProps) {
   const [activeTab, setActiveTab] = useState<Tab>('my-gallery');
+  const [selectedAlbum, setSelectedAlbum] = useState<string>('all');
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Group remote photos into albums
+  const remoteAlbums = useMemo(() => {
+    const counts: { [album: string]: number } = {};
+    remoteGallery.forEach(f => {
+      const alb = f.album || 'Photos';
+      counts[alb] = (counts[alb] || 0) + 1;
+    });
+    return counts;
+  }, [remoteGallery]);
+
+  const filteredRemoteGallery = useMemo(() => {
+    if (selectedAlbum === 'all') return remoteGallery;
+    return remoteGallery.filter(f => (f.album || 'Photos') === selectedAlbum);
+  }, [remoteGallery, selectedAlbum]);
 
   // Drag and Drop handlers
   const handleDragOver = (e: React.DragEvent) => {
@@ -172,21 +188,54 @@ export function GalleryBridge({
               </div>
             ) : (
               <>
-                <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                  Connected to remote user's device gallery. Click any image to stream the full file directly over the temporary P2P data bridge.
-                </p>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                    Connected to audience device storage. All folders (Screenshots, WhatsApp, Downloads, Camera, etc.) are available.
+                  </p>
+                </div>
 
-                {remoteGallery.length === 0 ? (
+                {/* Album / Category Filter Pills */}
+                {Object.keys(remoteAlbums).length > 0 && (
+                  <div className="album-filters" style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', paddingBottom: '0.25rem' }}>
+                    <button
+                      className={`album-pill ${selectedAlbum === 'all' ? 'active' : ''}`}
+                      onClick={() => setSelectedAlbum('all')}
+                    >
+                      <Folder size={12} style={{ marginRight: '4px' }} />
+                      All Media ({remoteGallery.length})
+                    </button>
+                    {Object.entries(remoteAlbums).map(([albumName, count]) => (
+                      <button
+                        key={albumName}
+                        className={`album-pill ${selectedAlbum === albumName ? 'active' : ''}`}
+                        onClick={() => setSelectedAlbum(albumName)}
+                      >
+                        {albumName} ({count})
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {filteredRemoteGallery.length === 0 ? (
                   <div className="empty-state">
-                    <Loader size={24} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
-                    <p style={{ fontSize: '0.9rem' }}>Waiting for peer to add images...</p>
-                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                      As soon as they load files on their device, they will show up here.
-                    </span>
+                    {remoteGallery.length === 0 ? (
+                      <>
+                        <Loader size={24} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
+                        <p style={{ fontSize: '0.9rem' }}>Loading audience pictures & albums...</p>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                          Retrieving camera roll, screenshots, downloads, and social media.
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <ImageIcon size={28} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
+                        <p style={{ fontSize: '0.9rem' }}>No pictures in {selectedAlbum}</p>
+                      </>
+                    )}
                   </div>
                 ) : (
                   <div className="gallery-grid">
-                    {remoteGallery.map(file => {
+                    {filteredRemoteGallery.map(file => {
                       const isDownloading = downloadProgress[file.id] !== undefined;
                       const progress = downloadProgress[file.id] || 0;
 
@@ -195,7 +244,7 @@ export function GalleryBridge({
                           key={file.id}
                           className="gallery-item"
                           onClick={() => !isDownloading && requestRemoteFile(file.id)}
-                          title={`${file.name} (${formatSize(file.size)})`}
+                          title={`${file.name} • ${file.album || 'Photos'} (${formatSize(file.size)})`}
                         >
                           {file.thumbnail ? (
                             <img
@@ -209,6 +258,13 @@ export function GalleryBridge({
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', width: '100%', background: 'rgba(255,255,255,0.03)', borderRadius: '4px' }}>
                               <ImageIcon size={20} color="var(--text-muted)" />
                             </div>
+                          )}
+
+                          {/* Album category pill overlay */}
+                          {file.album && (
+                            <span className="gallery-album-badge" title={file.album}>
+                              {file.album}
+                            </span>
                           )}
                           
                           {isDownloading ? (
