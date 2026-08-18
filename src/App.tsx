@@ -21,7 +21,7 @@ import {
   RefreshCw,
   X,
   WifiOff,
-  Download,
+  // Download,
   Folder
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
@@ -163,13 +163,13 @@ export default function App() {
   }, [chatMessages, sidebarTab]);
 
   // Manage body class for native system PiP mode
-  useEffect(() => {
-    if (isSystemPipActive) {
-      document.body.classList.add('system-pip-active');
-    } else {
-      document.body.classList.remove('system-pip-active');
-    }
-  }, [isSystemPipActive]);
+  // useEffect(() => {
+  //   if (isSystemPipActive) {
+  //     document.body.classList.add('system-pip-active');
+  //   } else {
+  //     document.body.classList.remove('system-pip-active');
+  //   }
+  // }, [isSystemPipActive]);
 
   // Listen for native Picture-in-Picture mode changes
   // useEffect(() => {
