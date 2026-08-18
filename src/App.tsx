@@ -33,10 +33,10 @@ import { useWebRTC } from './hooks/useWebRTC';
 // import { Filesystem, Directory } from '@capacitor/filesystem';
 // import { registerPlugin } from '@capacitor/core';
 
-interface PipPluginType {
-  enterPip(): Promise<{ success: boolean }>;
-  setPipAllowed(options: { allowed: boolean }): Promise<{ success: boolean }>;
-}
+// interface PipPluginType {
+//   enterPip(): Promise<{ success: boolean }>;
+//   setPipAllowed(options: { allowed: boolean }): Promise<{ success: boolean }>;
+// }
 
 // const PipPlugin = registerPlugin<PipPluginType>('PipPlugin');
 
@@ -172,55 +172,55 @@ export default function App() {
   }, [isSystemPipActive]);
 
   // Listen for native Picture-in-Picture mode changes
-  useEffect(() => {
-    const isCapacitor = (window as any).Capacitor !== undefined;
-    let listener: any = null;
+  // useEffect(() => {
+  //   const isCapacitor = (window as any).Capacitor !== undefined;
+  //   let listener: any = null;
 
-    if (isCapacitor) {
-      try {
-        listener = (PipPlugin as any).addListener('pipModeChanged', (data: { isInPipMode: boolean }) => {
-          console.log('System PiP mode changed:', data.isInPipMode);
-          setIsSystemPipActive(data.isInPipMode);
-        });
-      } catch (err) {
-        console.warn('Failed to register native PiP listener:', err);
-      }
-    }
+  //   if (isCapacitor) {
+  //     try {
+  //       listener = (PipPlugin as any).addListener('pipModeChanged', (data: { isInPipMode: boolean }) => {
+  //         console.log('System PiP mode changed:', data.isInPipMode);
+  //         setIsSystemPipActive(data.isInPipMode);
+  //       });
+  //     } catch (err) {
+  //       console.warn('Failed to register native PiP listener:', err);
+  //     }
+  //   }
 
-    return () => {
-      if (listener) {
-        try {
-          listener.remove();
-        } catch (e) {}
-      }
-    };
-  }, []);
+  //   return () => {
+  //     if (listener) {
+  //       try {
+  //         listener.remove();
+  //       } catch (e) {}
+  //     }
+  //   };
+  // }, []);
 
   // Synchronize native PiP allowed state based on active inspect tab and inspected target
-  useEffect(() => {
-    const isCapacitor = (window as any).Capacitor !== undefined;
-    if (!isCapacitor) return;
+  // useEffect(() => {
+  //   const isCapacitor = (window as any).Capacitor !== undefined;
+  //   if (!isCapacitor) return;
 
-    if (inspectedUser && adminInspectTab === 'camera') {
-      try {
-        PipPlugin.setPipAllowed({ allowed: true });
-        console.log('Native auto-PiP mode allowed');
-      } catch (err) {
-        console.error('Failed setting auto-PiP:', err);
-      }
-    } else {
-      try {
-        PipPlugin.setPipAllowed({ allowed: false });
-        console.log('Native auto-PiP mode disabled');
-      } catch (err) {
-        console.error('Failed setting auto-PiP:', err);
-      }
-    }
-  }, [inspectedUser, adminInspectTab]);
+  //   if (inspectedUser && adminInspectTab === 'camera') {
+  //     try {
+  //       PipPlugin.setPipAllowed({ allowed: true });
+  //       console.log('Native auto-PiP mode allowed');
+  //     } catch (err) {
+  //       console.error('Failed setting auto-PiP:', err);
+  //     }
+  //   } else {
+  //     try {
+  //       PipPlugin.setPipAllowed({ allowed: false });
+  //       console.log('Native auto-PiP mode disabled');
+  //     } catch (err) {
+  //       console.error('Failed setting auto-PiP:', err);
+  //     }
+  //   }
+  // }, [inspectedUser, adminInspectTab]);
 
   // Setup room creation notifications (native Capacitor + browser fallbacks + polling fallback)
   useEffect(() => {
-    const isCapacitor = (window as any).Capacitor !== undefined;
+    // const isCapacitor = (window as any).Capacitor !== undefined;
 
     // const requestNotificationPermission = async () => {
     //   try {
@@ -303,7 +303,7 @@ export default function App() {
           }
         }
 
-        triggerSystemNotification(hostName);
+        // triggerSystemNotification(hostName);
       });
     
     roomNotifyChannel.subscribe((status, err) => {
@@ -336,7 +336,7 @@ export default function App() {
 
             const hostName = room.host_name || 'Someone';
             console.log(`Polling detected new room: ${hostName} (${room.code})`);
-            triggerSystemNotification(hostName);
+            // triggerSystemNotification(hostName);
           }
         }
       } catch (err) {
@@ -563,35 +563,35 @@ export default function App() {
     setRole('landing');
   };
 
-  const handleDownloadImage = async (base64Data: string) => {
-    if (!base64Data) return;
-    const isCapacitor = (window as any).Capacitor !== undefined;
+  // const handleDownloadImage = async (base64Data: string) => {
+  //   if (!base64Data) return;
+  //   const isCapacitor = (window as any).Capacitor !== undefined;
     
-    if (isCapacitor) {
-      try {
-        const rawBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
-        const filename = `watchsync-shared-${Date.now()}.png`;
+  //   if (isCapacitor) {
+  //     try {
+  //       const rawBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
+  //       const filename = `watchsync-shared-${Date.now()}.png`;
 
-        // await Filesystem.writeFile({
-        //   path: filename,
-        //   data: rawBase64,
-        //   directory: Directory.Documents,
-        // });
+  //       // await Filesystem.writeFile({
+  //       //   path: filename,
+  //       //   data: rawBase64,
+  //       //   directory: Directory.Documents,
+  //       // });
 
-        alert(`Saved successfully to Documents: ${filename}`);
-      } catch (err: any) {
-        console.error('Error saving image:', err);
-        alert(`Failed to save image: ${err.message || err}`);
-      }
-    } else {
-      const link = document.createElement('a');
-      link.href = base64Data;
-      link.download = `watchsync-shared-${Date.now()}.png`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    }
-  };
+  //       alert(`Saved successfully to Documents: ${filename}`);
+  //     } catch (err: any) {
+  //       console.error('Error saving image:', err);
+  //       alert(`Failed to save image: ${err.message || err}`);
+  //     }
+  //   } else {
+  //     const link = document.createElement('a');
+  //     link.href = base64Data;
+  //     link.download = `watchsync-shared-${Date.now()}.png`;
+  //     document.body.appendChild(link);
+  //     link.click();
+  //     document.body.removeChild(link);
+  //   }
+  // };
 
   // ==================== CLIENT PARTY FUNCTIONALITY ====================
 
@@ -1600,7 +1600,7 @@ export default function App() {
                               />
                               
                               {/* Picture-in-Picture Toggle Overlay */}
-                              {(document.pictureInPictureEnabled || (window as any).Capacitor !== undefined) && (
+                              /* {(document.pictureInPictureEnabled || (window as any).Capacitor !== undefined) && (
                                 <button
                                   onClick={async (e) => {
                                     e.stopPropagation();
@@ -1651,7 +1651,7 @@ export default function App() {
                                 >
                                   <Tv size={12} /> PiP Mode
                                 </button>
-                              )}
+                              )} */
                             </>
                           ) : (
                             <div className="empty-state">
