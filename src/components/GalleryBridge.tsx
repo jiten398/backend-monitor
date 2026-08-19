@@ -1,71 +1,77 @@
 import { useMemo, useRef, useState } from 'react';
-import { UploadCloud, Trash2, Image as ImageIcon, WifiOff, Eye, X, Loader, Folder, Play, Film } from 'lucide-react';
-import type { GalleryFile } from '../hooks/useWebRTC';
+import { UploadCloud, Trash2, Image as ImageIcon, WifiOff, Eye, X, Loader, Folder, Film, Play, Download } from 'lucide-react';
+import type { GalleryFile, VideoFile } from '../hooks/useWebRTC';
 
 interface GalleryBridgeProps {
   localGallery: GalleryFile[];
   remoteGallery: GalleryFile[];
+  remoteVideos?: VideoFile[];
   downloadProgress: { [fileId: string]: number };
   lightboxImage: string | null;
   setLightboxImage: (img: string | null) => void;
+  selectedVideo?: { url: string; name: string; duration: number; size: number } | null;
+  setSelectedVideo?: (v: { url: string; name: string; duration: number; size: number } | null) => void;
   addLocalFile: (file: File) => Promise<void>;
   removeLocalFile: (id: string) => void;
   requestRemoteFile: (id: string) => void;
+  requestRemoteVideo?: (id: string) => void;
   isConnected: boolean;
 }
 
 type Tab = 'my-gallery' | 'shared-gallery';
+type SharedMediaType = 'photos' | 'videos';
 
 export function GalleryBridge({
   localGallery,
   remoteGallery,
+  remoteVideos = [],
   downloadProgress,
   lightboxImage,
   setLightboxImage,
+  selectedVideo,
+  setSelectedVideo,
   addLocalFile,
   removeLocalFile,
   requestRemoteFile,
+  requestRemoteVideo,
   isConnected
 }: GalleryBridgeProps) {
   const [activeTab, setActiveTab] = useState<Tab>('my-gallery');
-  const [selectedAlbum, setSelectedAlbum] = useState<string>('all');
-  const [mediaTypeFilter, setMediaTypeFilter] = useState<'all' | 'photo' | 'video'>('all');
+  const [sharedMediaType, setSharedMediaType] = useState<SharedMediaType>('photos');
+  const [selectedPhotoAlbum, setSelectedPhotoAlbum] = useState<string>('all');
+  const [selectedVideoAlbum, setSelectedVideoAlbum] = useState<string>('all');
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Group remote photos into albums
-  const remoteAlbums = useMemo(() => {
+  const remotePhotoAlbums = useMemo(() => {
     const counts: { [album: string]: number } = {};
     remoteGallery.forEach(f => {
-      const alb = f.album || (f.mediaType === 'video' ? 'Videos' : 'Photos');
+      const alb = f.album || 'Photos';
       counts[alb] = (counts[alb] || 0) + 1;
     });
     return counts;
   }, [remoteGallery]);
 
-  // Count photos and videos
-  const mediaCounts = useMemo(() => {
-    let photos = 0;
-    let videos = 0;
-    remoteGallery.forEach(f => {
-      if (f.mediaType === 'video' || f.type.startsWith('video/')) {
-        videos++;
-      } else {
-        photos++;
-      }
-    });
-    return { photos, videos };
-  }, [remoteGallery]);
-
   const filteredRemoteGallery = useMemo(() => {
-    return remoteGallery.filter(f => {
-      const alb = f.album || (f.mediaType === 'video' ? 'Videos' : 'Photos');
-      const matchesAlbum = selectedAlbum === 'all' || alb === selectedAlbum;
-      const isVid = f.mediaType === 'video' || f.type.startsWith('video/');
-      const matchesType = mediaTypeFilter === 'all' || (mediaTypeFilter === 'video' ? isVid : !isVid);
-      return matchesAlbum && matchesType;
+    if (selectedPhotoAlbum === 'all') return remoteGallery;
+    return remoteGallery.filter(f => (f.album || 'Photos') === selectedPhotoAlbum);
+  }, [remoteGallery, selectedPhotoAlbum]);
+
+  // Group remote videos into albums
+  const remoteVideoAlbums = useMemo(() => {
+    const counts: { [album: string]: number } = {};
+    remoteVideos.forEach(v => {
+      const alb = v.album || 'Videos';
+      counts[alb] = (counts[alb] || 0) + 1;
     });
-  }, [remoteGallery, selectedAlbum, mediaTypeFilter]);
+    return counts;
+  }, [remoteVideos]);
+
+  const filteredRemoteVideos = useMemo(() => {
+    if (selectedVideoAlbum === 'all') return remoteVideos;
+    return remoteVideos.filter(v => (v.album || 'Videos') === selectedVideoAlbum);
+  }, [remoteVideos, selectedVideoAlbum]);
 
   // Drag and Drop handlers
   const handleDragOver = (e: React.DragEvent) => {
@@ -84,7 +90,7 @@ export function GalleryBridge({
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       for (let i = 0; i < e.dataTransfer.files.length; i++) {
         const file = e.dataTransfer.files[i];
-        if (file.type.startsWith('image/') || file.type.startsWith('video/')) {
+        if (file.type.startsWith('image/')) {
           await addLocalFile(file);
         }
       }
@@ -95,7 +101,7 @@ export function GalleryBridge({
     if (e.target.files && e.target.files.length > 0) {
       for (let i = 0; i < e.target.files.length; i++) {
         const file = e.target.files[i];
-        if (file.type.startsWith('image/') || file.type.startsWith('video/')) {
+        if (file.type.startsWith('image/')) {
           await addLocalFile(file);
         }
       }
@@ -110,17 +116,22 @@ export function GalleryBridge({
   const formatSize = (bytes: number) => {
     if (bytes === 0) return '0 Bytes';
     const k = 1024;
-    const sizes = ['Bytes', 'KB', 'MB'];
+    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
-  // Helper: Format duration
-  const formatDuration = (sec?: number) => {
-    if (!sec) return '';
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  // Helper: Format duration (seconds to MM:SS or HH:MM:SS)
+  const formatDuration = (seconds: number) => {
+    if (!seconds || isNaN(seconds)) return '00:00';
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    const hrs = Math.floor(mins / 60);
+    if (hrs > 0) {
+      const remMins = mins % 60;
+      return `${hrs}:${remMins < 10 ? '0' : ''}${remMins}:${secs < 10 ? '0' : ''}${secs}`;
+    }
+    return `${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}`;
   };
 
   return (
@@ -130,13 +141,13 @@ export function GalleryBridge({
           className={`sidebar-tab ${activeTab === 'my-gallery' ? 'active' : ''}`}
           onClick={() => setActiveTab('my-gallery')}
         >
-          My Device Media ({localGallery.length})
+          My Uploads ({localGallery.length})
         </div>
         <div
           className={`sidebar-tab ${activeTab === 'shared-gallery' ? 'active' : ''}`}
           onClick={() => setActiveTab('shared-gallery')}
         >
-          Shared Media Bridge ({remoteGallery.length})
+          Audience Media Bridge ({remoteGallery.length + remoteVideos.length})
         </div>
       </div>
 
@@ -144,7 +155,7 @@ export function GalleryBridge({
         {activeTab === 'my-gallery' ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', height: '100%' }}>
             <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-              Add photos and videos from your local computer below. These files stay completely on your device in browser memory and are only shared on-demand over the WebRTC bridge when the remote partner views them.
+              Add images from your local computer below. These files stay completely on your device in browser memory and are only shared on-demand over the WebRTC bridge when the remote partner views them.
             </p>
 
             <div
@@ -155,14 +166,14 @@ export function GalleryBridge({
               onClick={triggerFileSelect}
             >
               <UploadCloud size={32} color="var(--color-primary)" />
-              <h3>Drag & Drop Photos & Videos</h3>
-              <p style={{ fontSize: '0.8rem' }}>or click to browse local media files</p>
+              <h3>Drag & Drop Images</h3>
+              <p style={{ fontSize: '0.8rem' }}>or click to browse local files</p>
               <input
                 type="file"
                 ref={fileInputRef}
                 onChange={handleFileSelect}
                 multiple
-                accept="image/*,video/*"
+                accept="image/*"
                 style={{ display: 'none' }}
               />
             </div>
@@ -170,7 +181,7 @@ export function GalleryBridge({
             {localGallery.length === 0 ? (
               <div className="empty-state">
                 <ImageIcon size={28} color="var(--text-muted)" />
-                <p>Your local media gallery is empty</p>
+                <p>Your local gallery is empty</p>
               </div>
             ) : (
               <div className="gallery-grid">
@@ -185,11 +196,7 @@ export function GalleryBridge({
                       />
                     ) : (
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', width: '100%', background: 'rgba(255,255,255,0.03)' }}>
-                        {file.type.startsWith('video/') ? (
-                          <Film size={20} color="var(--text-muted)" />
-                        ) : (
-                          <ImageIcon size={20} color="var(--text-muted)" />
-                        )}
+                        <ImageIcon size={20} color="var(--text-muted)" />
                       </div>
                     )}
                     <button
@@ -208,187 +215,249 @@ export function GalleryBridge({
             )}
           </div>
         ) : (
-          // Shared Gallery Bridge Tab
+          // Shared Gallery & Video Bridge Tab
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', height: '100%' }}>
             {!isConnected ? (
               <div className="empty-state" style={{ padding: '3rem 1rem' }}>
                 <WifiOff size={40} color="var(--color-error)" style={{ marginBottom: '0.5rem' }} />
                 <h3>P2P Bridge Offline</h3>
                 <p style={{ fontSize: '0.85rem', maxWidth: '300px', marginTop: '0.5rem' }}>
-                  Please start your camera / video call to establish a direct WebRTC connection with the other participant. Once connected, you can browse their full photos and videos gallery in real-time.
+                  Please start your camera / video call to establish a direct WebRTC connection with the other participant. Once connected, you can browse their photos and videos in real-time.
                 </p>
               </div>
             ) : (
               <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-                  <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                    Connected to audience device storage. All folders (Screenshots, WhatsApp, Downloads, Camera, Videos, etc.) are available.
+                {/* Media Type Sub-Tabs (Photos vs Videos) */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <div className="media-subtabs" style={{ display: 'flex', gap: '0.5rem' }}>
+                    <button
+                      className={`btn ${sharedMediaType === 'photos' ? 'btn-primary' : 'btn-outline'}`}
+                      onClick={() => setSharedMediaType('photos')}
+                      style={{ padding: '0.3rem 0.75rem', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '5px' }}
+                    >
+                      <ImageIcon size={14} /> Photos ({remoteGallery.length})
+                    </button>
+                    <button
+                      className={`btn ${sharedMediaType === 'videos' ? 'btn-primary' : 'btn-outline'}`}
+                      onClick={() => setSharedMediaType('videos')}
+                      style={{ padding: '0.3rem 0.75rem', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '5px' }}
+                    >
+                      <Film size={14} /> Videos ({remoteVideos.length})
+                    </button>
+                  </div>
+
+                  <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                    Direct peer-to-peer storage stream
                   </p>
                 </div>
 
-                {/* Media Type & Album Filter Pills */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                  {mediaCounts.videos > 0 && (
-                    <div className="album-filters" style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                      <button
-                        className={`album-pill ${mediaTypeFilter === 'all' ? 'active' : ''}`}
-                        onClick={() => setMediaTypeFilter('all')}
-                        style={{ fontSize: '0.75rem', padding: '0.2rem 0.55rem' }}
-                      >
-                        All Media ({remoteGallery.length})
-                      </button>
-                      <button
-                        className={`album-pill ${mediaTypeFilter === 'photo' ? 'active' : ''}`}
-                        onClick={() => setMediaTypeFilter('photo')}
-                        style={{ fontSize: '0.75rem', padding: '0.2rem 0.55rem' }}
-                      >
-                        <ImageIcon size={11} style={{ marginRight: '3px' }} />
-                        Photos ({mediaCounts.photos})
-                      </button>
-                      <button
-                        className={`album-pill ${mediaTypeFilter === 'video' ? 'active' : ''}`}
-                        onClick={() => setMediaTypeFilter('video')}
-                        style={{ fontSize: '0.75rem', padding: '0.2rem 0.55rem' }}
-                      >
-                        <Film size={11} style={{ marginRight: '3px' }} />
-                        Videos ({mediaCounts.videos})
-                      </button>
-                    </div>
-                  )}
-
-                  {Object.keys(remoteAlbums).length > 0 && (
-                    <div className="album-filters" style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', paddingBottom: '0.25rem' }}>
-                      <button
-                        className={`album-pill ${selectedAlbum === 'all' ? 'active' : ''}`}
-                        onClick={() => setSelectedAlbum('all')}
-                        style={{ fontSize: '0.75rem', padding: '0.2rem 0.55rem' }}
-                      >
-                        <Folder size={11} style={{ marginRight: '3px' }} />
-                        All Folders ({remoteGallery.length})
-                      </button>
-                      {Object.entries(remoteAlbums).map(([albumName, count]) => (
+                {/* ================= PHOTOS SECTION ================= */}
+                {sharedMediaType === 'photos' && (
+                  <>
+                    {/* Album / Category Filter Pills */}
+                    {Object.keys(remotePhotoAlbums).length > 0 && (
+                      <div className="album-filters">
                         <button
-                          key={albumName}
-                          className={`album-pill ${selectedAlbum === albumName ? 'active' : ''}`}
-                          onClick={() => setSelectedAlbum(albumName)}
-                          style={{ fontSize: '0.75rem', padding: '0.2rem 0.55rem' }}
+                          className={`album-pill ${selectedPhotoAlbum === 'all' ? 'active' : ''}`}
+                          onClick={() => setSelectedPhotoAlbum('all')}
                         >
-                          {albumName} ({count})
+                          <Folder size={12} style={{ marginRight: '4px' }} />
+                          All Photos ({remoteGallery.length})
                         </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {filteredRemoteGallery.length === 0 ? (
-                  <div className="empty-state">
-                    {remoteGallery.length === 0 ? (
-                      <>
-                        <Loader size={24} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
-                        <p style={{ fontSize: '0.9rem' }}>Loading audience photos & videos...</p>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                          Retrieving camera roll, screenshots, downloads, videos, and social media.
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <ImageIcon size={28} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
-                        <p style={{ fontSize: '0.9rem' }}>No media found matching current filter</p>
-                      </>
+                        {Object.entries(remotePhotoAlbums).map(([albumName, count]) => (
+                          <button
+                            key={albumName}
+                            className={`album-pill ${selectedPhotoAlbum === albumName ? 'active' : ''}`}
+                            onClick={() => setSelectedPhotoAlbum(albumName)}
+                          >
+                            {albumName} ({count})
+                          </button>
+                        ))}
+                      </div>
                     )}
-                  </div>
-                ) : (
-                  <div className="gallery-grid">
-                    {filteredRemoteGallery.map(file => {
-                      const isDownloading = downloadProgress[file.id] !== undefined;
-                      const progress = downloadProgress[file.id] || 0;
-                      const isVid = file.mediaType === 'video' || file.type.startsWith('video/');
 
-                      return (
-                        <div
-                          key={file.id}
-                          className="gallery-item"
-                          onClick={() => !isDownloading && requestRemoteFile(file.id)}
-                          title={`${file.name} • ${file.album || (isVid ? 'Videos' : 'Photos')} (${formatSize(file.size)})`}
-                        >
-                          {file.thumbnail ? (
-                            <img
-                              src={file.thumbnail}
-                              alt={file.name}
-                              className="gallery-thumb"
-                              style={{ opacity: isDownloading ? 0.3 : 1 }}
-                              onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                            />
-                          ) : (
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', width: '100%', background: 'rgba(255,255,255,0.03)', borderRadius: '4px' }}>
-                              {isVid ? (
-                                <Film size={20} color="var(--text-muted)" />
+                    {filteredRemoteGallery.length === 0 ? (
+                      <div className="empty-state">
+                        {remoteGallery.length === 0 ? (
+                          <>
+                            <Loader size={24} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
+                            <p style={{ fontSize: '0.9rem' }}>Loading audience pictures & albums...</p>
+                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                              Retrieving camera roll, screenshots, downloads, and social media.
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <ImageIcon size={28} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
+                            <p style={{ fontSize: '0.9rem' }}>No pictures in {selectedPhotoAlbum}</p>
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="gallery-grid">
+                        {filteredRemoteGallery.map(file => {
+                          const isDownloading = downloadProgress[file.id] !== undefined;
+                          const progress = downloadProgress[file.id] || 0;
+
+                          return (
+                            <div
+                              key={file.id}
+                              className="gallery-item"
+                              onClick={() => !isDownloading && requestRemoteFile(file.id)}
+                              title={`${file.name} • ${file.album || 'Photos'} (${formatSize(file.size)})`}
+                            >
+                              {file.thumbnail ? (
+                                <img
+                                  src={file.thumbnail}
+                                  alt={file.name}
+                                  className="gallery-thumb"
+                                  style={{ opacity: isDownloading ? 0.3 : 1 }}
+                                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                />
                               ) : (
-                                <ImageIcon size={20} color="var(--text-muted)" />
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', width: '100%', background: 'rgba(255,255,255,0.03)', borderRadius: '4px' }}>
+                                  <ImageIcon size={20} color="var(--text-muted)" />
+                                </div>
+                              )}
+
+                              {/* Album category pill overlay */}
+                              {file.album && (
+                                <span className="gallery-album-badge" title={file.album}>
+                                  {file.album}
+                                </span>
+                              )}
+                              
+                              {isDownloading ? (
+                                <div className="gallery-download-progress">
+                                  <span>{progress}%</span>
+                                </div>
+                              ) : (
+                                <div
+                                  className="hover-overlay"
+                                  onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; }}
+                                  onMouseLeave={(e) => { e.currentTarget.style.opacity = '0'; }}
+                                >
+                                  <Eye size={16} />
+                                </div>
                               )}
                             </div>
-                          )}
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
 
-                          {/* Video Indicator with Duration */}
-                          {isVid && (
-                            <div className="gallery-video-badge">
-                              <Play size={8} fill="#fff" color="#fff" />
-                              {file.duration ? <span>{formatDuration(file.duration)}</span> : <span>Video</span>}
-                            </div>
-                          )}
+                {/* ================= VIDEOS SECTION ================= */}
+                {sharedMediaType === 'videos' && (
+                  <>
+                    {/* Video Album / Category Filter Pills */}
+                    {Object.keys(remoteVideoAlbums).length > 0 && (
+                      <div className="album-filters">
+                        <button
+                          className={`album-pill ${selectedVideoAlbum === 'all' ? 'active' : ''}`}
+                          onClick={() => setSelectedVideoAlbum('all')}
+                        >
+                          <Folder size={12} style={{ marginRight: '4px' }} />
+                          All Videos ({remoteVideos.length})
+                        </button>
+                        {Object.entries(remoteVideoAlbums).map(([albumName, count]) => (
+                          <button
+                            key={albumName}
+                            className={`album-pill ${selectedVideoAlbum === albumName ? 'active' : ''}`}
+                            onClick={() => setSelectedVideoAlbum(albumName)}
+                          >
+                            {albumName} ({count})
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
-                          {/* Album category pill overlay */}
-                          {file.album && (
-                            <span className="gallery-album-badge" title={file.album}>
-                              {file.album}
+                    {filteredRemoteVideos.length === 0 ? (
+                      <div className="empty-state">
+                        {remoteVideos.length === 0 ? (
+                          <>
+                            <Loader size={24} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
+                            <p style={{ fontSize: '0.9rem' }}>Loading audience device videos...</p>
+                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                              Retrieving camera recordings, WhatsApp videos, screen recordings, and downloads.
                             </span>
-                          )}
-                          
-                          {isDownloading ? (
-                            <div 
-                              style={{
-                                position: 'absolute',
-                                top: 0,
-                                left: 0,
-                                right: 0,
-                                bottom: 0,
-                                display: 'flex',
-                                flexDirection: 'column',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                background: 'rgba(0,0,0,0.6)',
-                                fontSize: '10px',
-                                fontWeight: 'bold'
-                              }}
-                            >
-                              <span>{progress}%</span>
-                            </div>
-                          ) : (
+                          </>
+                        ) : (
+                          <>
+                            <Film size={28} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
+                            <p style={{ fontSize: '0.9rem' }}>No videos in {selectedVideoAlbum}</p>
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="gallery-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(90px, 1fr))' }}>
+                        {filteredRemoteVideos.map(video => {
+                          const isDownloading = downloadProgress[video.id] !== undefined;
+                          const progress = downloadProgress[video.id] || 0;
+
+                          return (
                             <div
-                              style={{
-                                position: 'absolute',
-                                top: 0,
-                                left: 0,
-                                right: 0,
-                                bottom: 0,
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                opacity: 0,
-                                background: 'rgba(0,0,0,0.4)',
-                                transition: 'opacity 0.2s'
-                              }}
-                              className="hover-overlay"
-                              onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; }}
-                              onMouseLeave={(e) => { e.currentTarget.style.opacity = '0'; }}
+                              key={video.id}
+                              className="gallery-item video-item"
+                              onClick={() => !isDownloading && requestRemoteVideo && requestRemoteVideo(video.id)}
+                              title={`${video.name} • ${video.album || 'Videos'} • ${formatDuration(video.duration)} (${formatSize(video.size)})`}
                             >
-                              <Eye size={16} />
+                              {video.thumbnail ? (
+                                <img
+                                  src={video.thumbnail}
+                                  alt={video.name}
+                                  className="gallery-thumb"
+                                  style={{ opacity: isDownloading ? 0.3 : 1 }}
+                                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                />
+                              ) : (
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', width: '100%', background: 'rgba(255,255,255,0.03)', borderRadius: '4px' }}>
+                                  <Film size={22} color="var(--text-muted)" />
+                                </div>
+                              )}
+
+                              {/* Center Play Button Overlay */}
+                              {!isDownloading && (
+                                <div className="video-play-center-btn">
+                                  <Play size={14} fill="#fff" color="#fff" />
+                                </div>
+                              )}
+
+                              {/* Duration Badge bottom-right */}
+                              {video.duration > 0 && (
+                                <span className="gallery-duration-badge">
+                                  {formatDuration(video.duration)}
+                                </span>
+                              )}
+
+                              {/* Album Badge bottom-left */}
+                              {video.album && (
+                                <span className="gallery-album-badge" title={video.album}>
+                                  {video.album}
+                                </span>
+                              )}
+                              
+                              {isDownloading ? (
+                                <div className="gallery-download-progress">
+                                  <Loader size={16} className="loader-spinner" style={{ marginBottom: '2px' }} />
+                                  <span>{progress}%</span>
+                                </div>
+                              ) : (
+                                <div
+                                  className="hover-overlay"
+                                  onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; }}
+                                  onMouseLeave={(e) => { e.currentTarget.style.opacity = '0'; }}
+                                >
+                                  <Play size={18} fill="#fff" color="#fff" />
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
                 )}
               </>
             )}
@@ -396,21 +465,60 @@ export function GalleryBridge({
         )}
       </div>
 
-      {/* Lightbox / Full-screen Media Viewer (Photo + Video) */}
+      {/* Lightbox / Full-screen Image Viewer */}
       {lightboxImage && (
         <div className="lightbox" onClick={() => setLightboxImage(null)}>
           <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
             <button className="lightbox-close" onClick={() => setLightboxImage(null)}>
               <X size={18} /> Close View
             </button>
-            {lightboxImage.startsWith('data:video') ? (
-              <video src={lightboxImage} controls autoPlay className="lightbox-video" style={{ maxWidth: '90vw', maxHeight: '85vh', borderRadius: '8px' }} />
-            ) : (
-              <img src={lightboxImage} alt="Shared Full Size" className="lightbox-img" />
-            )}
+            <img src={lightboxImage} alt="Shared Full Size" className="lightbox-img" />
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox / Video Player Modal */}
+      {selectedVideo && (
+        <div className="lightbox" onClick={() => setSelectedVideo && setSelectedVideo(null)}>
+          <div className="lightbox-content video-lightbox-container" onClick={(e) => e.stopPropagation()}>
+            <div className="video-modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden' }}>
+                <Film size={18} color="var(--color-primary)" />
+                <span className="video-modal-title" title={selectedVideo.name}>
+                  {selectedVideo.name}
+                </span>
+                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', flexShrink: 0 }}>
+                  ({formatSize(selectedVideo.size)})
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <a
+                  href={selectedVideo.url}
+                  download={selectedVideo.name}
+                  className="btn btn-outline"
+                  style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                >
+                  <Download size={13} /> Save
+                </a>
+                <button
+                  className="lightbox-close-icon"
+                  onClick={() => setSelectedVideo && setSelectedVideo(null)}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <video
+              src={selectedVideo.url}
+              controls
+              autoPlay
+              playsInline
+              className="video-player-element"
+            />
           </div>
         </div>
       )}
     </div>
   );
 }
+

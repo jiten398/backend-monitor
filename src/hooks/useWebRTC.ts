@@ -9,8 +9,18 @@ export interface GalleryFile {
   thumbnail: string; // Base64 low-res thumbnail
   data?: string;     // Base64 full file data (only present on owner's side)
   album?: string;    // Album/folder category name (Screenshots, WhatsApp, Camera, Downloads, etc.)
-  mediaType?: 'photo' | 'video';
-  duration?: number; // Video duration in seconds
+  creationTime?: number;
+}
+
+export interface VideoFile {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  duration: number; // duration in seconds
+  thumbnail: string; // Base64 low-res thumbnail
+  data?: string;
+  album?: string;    // Album/folder category name (Camera, WhatsApp Video, Screen Recordings, Downloads, etc.)
   creationTime?: number;
 }
 
@@ -32,17 +42,24 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
   // Gallery states
   const [localGallery, setLocalGallery] = useState<GalleryFile[]>([]);
   const [remoteGallery, setRemoteGallery] = useState<GalleryFile[]>([]);
+  const [remoteVideos, setRemoteVideos] = useState<VideoFile[]>([]);
   
-  // File download tracking
+  // File & Video download tracking
   const [downloadProgress, setDownloadProgress] = useState<{ [fileId: string]: number }>({});
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+  const [selectedVideo, setSelectedVideo] = useState<{ url: string; name: string; duration: number; size: number } | null>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const channelRef = useRef<any>(null);
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const localGalleryRef = useRef<GalleryFile[]>([]);
+  const remoteVideosRef = useRef<VideoFile[]>([]);
   const chunksBufferRef = useRef<{ [fileId: string]: { [index: number]: string } }>({});
+
+  useEffect(() => {
+    remoteVideosRef.current = remoteVideos;
+  }, [remoteVideos]);
   
   // Queue for ICE candidates arriving before setRemoteDescription
   const iceCandidatesQueueRef = useRef<RTCIceCandidateInit[]>([]);
@@ -161,8 +178,6 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
         size: f.size,
         thumbnail: f.thumbnail,
         album: f.album,
-        mediaType: f.mediaType,
-        duration: f.duration,
         creationTime: f.creationTime
       }));
       
@@ -198,6 +213,26 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     }
   };
 
+  // Request video stream/download from peer
+  const requestRemoteVideo = (id: string) => {
+    if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
+      setDownloadProgress(prev => ({ ...prev, [id]: 1 }));
+      dataChannelRef.current.send(JSON.stringify({
+        type: 'GET_VIDEO_FILE',
+        id
+      }));
+    }
+  };
+
+  // Request updated video list from peer
+  const requestRemoteVideosList = () => {
+    if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
+      dataChannelRef.current.send(JSON.stringify({
+        type: 'GET_VIDEOS'
+      }));
+    }
+  };
+
   // Close peer connection
   const cleanupCall = () => {
     if (pcRef.current) {
@@ -218,6 +253,8 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     setIsConnected(false);
     setIsJoined(false);
     setRemoteGallery([]);
+    setRemoteVideos([]);
+    setSelectedVideo(null);
     setDownloadProgress({});
   };
 
@@ -228,9 +265,10 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     dc.onopen = () => {
       console.log('WebRTC DataChannel opened!');
       setIsConnected(true);
-      // Instantly request/share gallery
+      // Instantly request/share gallery & video lists
       broadcastGalleryList(localGalleryRef.current);
       dc.send(JSON.stringify({ type: 'GET_GALLERY' }));
+      dc.send(JSON.stringify({ type: 'GET_VIDEOS' }));
     };
 
     dc.onclose = () => {
@@ -260,6 +298,18 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
               });
             } else {
               setRemoteGallery(msg.files || []);
+            }
+            break;
+
+          case 'VIDEO_LIST':
+            if (msg.isAppend) {
+              setRemoteVideos(prev => {
+                const existingIds = new Set(prev.map(v => v.id));
+                const newItems = (msg.files || []).filter((v: VideoFile) => !existingIds.has(v.id));
+                return [...prev, ...newItems];
+              });
+            } else {
+              setRemoteVideos(msg.files || []);
             }
             break;
             
@@ -321,6 +371,58 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
             break;
           }
 
+          case 'VIDEO_FILE_CHUNK': {
+            const { id, chunk, index, total } = msg;
+
+            if (!chunksBufferRef.current[id]) {
+              chunksBufferRef.current[id] = {};
+            }
+
+            chunksBufferRef.current[id][index] = chunk;
+            const receivedCount = Object.keys(chunksBufferRef.current[id]).length;
+            const progressPct = Math.round((receivedCount / total) * 100);
+
+            setDownloadProgress(prev => ({ ...prev, [id]: progressPct }));
+
+            if (receivedCount === total) {
+              let fullBase64 = '';
+              for (let i = 0; i < total; i++) {
+                fullBase64 += chunksBufferRef.current[id][i];
+              }
+
+              try {
+                const base64Data = fullBase64.includes(',') ? fullBase64.split(',')[1] : fullBase64;
+                const byteCharacters = atob(base64Data);
+                const byteNumbers = new Array(byteCharacters.length);
+                for (let i = 0; i < byteCharacters.length; i++) {
+                  byteNumbers[i] = byteCharacters.charCodeAt(i);
+                }
+                const byteArray = new Uint8Array(byteNumbers);
+                const blob = new Blob([byteArray], { type: 'video/mp4' });
+                const blobUrl = URL.createObjectURL(blob);
+                const videoItem = remoteVideosRef.current.find(v => v.id === id);
+
+                setSelectedVideo({
+                  url: blobUrl,
+                  name: videoItem?.name || `video_${id}.mp4`,
+                  duration: videoItem?.duration || 0,
+                  size: videoItem?.size || blob.size
+                });
+              } catch (e) {
+                console.error('Failed creating video blob for playback:', e);
+                alert('Failed to assemble video stream for playback.');
+              }
+
+              delete chunksBufferRef.current[id];
+              setDownloadProgress(prev => {
+                const next = { ...prev };
+                delete next[id];
+                return next;
+              });
+            }
+            break;
+          }
+
           case 'FILE_ERROR': {
             const { id, error } = msg;
             console.warn(`Error pulling remote file ${id}:`, error);
@@ -330,7 +432,7 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
               delete next[id];
               return next;
             });
-            alert(`Could not load full image: ${error || 'Device file read error'}`);
+            alert(`Could not load media: ${error || 'Device file read error'}`);
             break;
           }
         }
@@ -699,9 +801,12 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     micEnabled,
     localGallery,
     remoteGallery,
+    remoteVideos,
     downloadProgress,
     lightboxImage,
     setLightboxImage,
+    selectedVideo,
+    setSelectedVideo,
     startCall,
     endCall,
     toggleCamera,
@@ -709,6 +814,8 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     addLocalFile,
     removeLocalFile,
     requestRemoteFile,
+    requestRemoteVideo,
+    requestRemoteVideosList,
     inspectUser
   };
 }
