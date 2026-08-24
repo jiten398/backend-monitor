@@ -1271,6 +1271,9 @@ export default function App() {
                   <GalleryBridge
                     localGallery={rtc.localGallery}
                     remoteGallery={rtc.remoteGallery}
+                    isGalleryListLoading={rtc.isGalleryListLoading}
+                    hasLoadedRemoteGallery={rtc.hasLoadedRemoteGallery}
+                    galleryListError={rtc.galleryListError}
                     remoteVideos={rtc.remoteVideos}
                     isVideoListLoading={rtc.isVideoListLoading}
                     remoteVideosHasMore={rtc.remoteVideosHasMore}
@@ -1281,6 +1284,7 @@ export default function App() {
                     setLightboxImage={rtc.setLightboxImage}
                     addLocalFile={rtc.addLocalFile}
                     removeLocalFile={rtc.removeLocalFile}
+                    requestRemoteGalleryList={rtc.requestRemoteGalleryList}
                     requestRemoteFile={rtc.requestRemoteFile}
                     requestRemoteVideo={rtc.requestRemoteVideo}
                     requestRemoteVideosList={rtc.requestRemoteVideosList}
@@ -1672,11 +1676,29 @@ export default function App() {
                             <h3>Bridge Not Fully Connected</h3>
                             <p style={{ fontSize: '0.8rem' }}>Waiting for WebRTC data channel establishment.</p>
                           </div>
+                        ) : rtc.galleryListError ? (
+                          <div className="empty-state" style={{ padding: '3rem 1rem' }}>
+                            <FileImage size={32} color="var(--color-error)" style={{ marginBottom: '0.5rem' }} />
+                            <h3>Could Not Load Photos</h3>
+                            <p style={{ fontSize: '0.8rem', marginBottom: '0.65rem' }}>{rtc.galleryListError}</p>
+                            <button className="btn btn-outline" onClick={rtc.requestRemoteGalleryList}>
+                              <RefreshCw size={13} /> Retry
+                            </button>
+                          </div>
+                        ) : rtc.isGalleryListLoading && !rtc.hasLoadedRemoteGallery ? (
+                          <div className="empty-state" style={{ padding: '3rem 1rem' }}>
+                            <Loader size={28} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
+                            <h3>Loading Photo Gallery</h3>
+                            <p style={{ fontSize: '0.8rem' }}>Waiting for the first photo batch from the device.</p>
+                          </div>
                         ) : rtc.remoteGallery.length === 0 ? (
                           <div className="empty-state" style={{ padding: '3rem 1rem' }}>
                             <FileImage size={32} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
                             <h3>User's Gallery is Empty</h3>
-                            <p style={{ fontSize: '0.8rem' }}>Ask the user to grant media permissions or add photos.</p>
+                            <p style={{ fontSize: '0.8rem', marginBottom: '0.65rem' }}>No shared photos were returned.</p>
+                            <button className="btn btn-outline" onClick={rtc.requestRemoteGalleryList}>
+                              <RefreshCw size={13} /> Refresh
+                            </button>
                           </div>
                         ) : filteredAdminGallery.length === 0 ? (
                           <div className="empty-state" style={{ padding: '2rem 1rem' }}>

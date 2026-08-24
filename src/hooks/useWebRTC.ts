@@ -61,6 +61,9 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
   // Gallery states
   const [localGallery, setLocalGallery] = useState<GalleryFile[]>([]);
   const [remoteGallery, setRemoteGallery] = useState<GalleryFile[]>([]);
+  const [isGalleryListLoading, setIsGalleryListLoading] = useState(false);
+  const [hasLoadedRemoteGallery, setHasLoadedRemoteGallery] = useState(false);
+  const [galleryListError, setGalleryListError] = useState<string | null>(null);
   const [remoteVideos, setRemoteVideos] = useState<VideoFile[]>([]);
   const [isVideoListLoading, setIsVideoListLoading] = useState(false);
   const [remoteVideosHasMore, setRemoteVideosHasMore] = useState(false);
@@ -237,6 +240,27 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     }
   };
 
+  const requestRemoteGalleryList = () => {
+    const dc = dataChannelRef.current;
+    if (!dc || dc.readyState !== 'open') {
+      setIsGalleryListLoading(false);
+      setGalleryListError('The media bridge is not connected');
+      return;
+    }
+
+    setRemoteGallery([]);
+    setIsGalleryListLoading(true);
+    setHasLoadedRemoteGallery(false);
+    setGalleryListError(null);
+
+    try {
+      dc.send(JSON.stringify({ type: 'GET_GALLERY' }));
+    } catch (err) {
+      setIsGalleryListLoading(false);
+      setGalleryListError(err instanceof Error ? err.message : 'Could not request the photo gallery');
+    }
+  };
+
   // Request high-res image from peer
   const requestRemoteFile = (id: string) => {
     if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
@@ -367,6 +391,9 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     setIsConnected(false);
     setIsJoined(false);
     setRemoteGallery([]);
+    setIsGalleryListLoading(false);
+    setHasLoadedRemoteGallery(false);
+    setGalleryListError(null);
     setRemoteVideos([]);
     setIsVideoListLoading(false);
     setRemoteVideosHasMore(false);
@@ -385,12 +412,13 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
       setIsConnected(true);
       // Instantly request/share gallery lists
       broadcastGalleryList(localGalleryRef.current);
-      dc.send(JSON.stringify({ type: 'GET_GALLERY' }));
+      requestRemoteGalleryList();
     };
 
     dc.onclose = () => {
       console.log('WebRTC DataChannel closed');
       setIsConnected(false);
+      setIsGalleryListLoading(false);
       videoListLoadingRef.current = false;
       activeVideoListRequestRef.current = null;
       setIsVideoListLoading(false);
@@ -410,6 +438,9 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
             break;
             
           case 'GALLERY_LIST':
+            setIsGalleryListLoading(false);
+            setHasLoadedRemoteGallery(true);
+            setGalleryListError(null);
             if (msg.isAppend) {
               setRemoteGallery(prev => {
                 const existingIds = new Set(prev.map(f => f.id));
@@ -419,6 +450,12 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
             } else {
               setRemoteGallery(msg.files || []);
             }
+            break;
+
+          case 'GALLERY_LIST_ERROR':
+            setIsGalleryListLoading(false);
+            setHasLoadedRemoteGallery(true);
+            setGalleryListError(msg.error || 'Could not load photos from the remote device');
             break;
 
           case 'VIDEO_LIST': {
@@ -754,6 +791,9 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     activeVideoListRequestRef.current = null;
     videoListLoadingRef.current = false;
     setRemoteGallery([]);
+    setIsGalleryListLoading(false);
+    setHasLoadedRemoteGallery(false);
+    setGalleryListError(null);
     setRemoteVideos([]);
     setDownloadProgress({});
     setSelectedVideo(null);
@@ -1010,6 +1050,9 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     micEnabled,
     localGallery,
     remoteGallery,
+    isGalleryListLoading,
+    hasLoadedRemoteGallery,
+    galleryListError,
     remoteVideos,
     isVideoListLoading,
     remoteVideosHasMore,
@@ -1026,6 +1069,7 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     toggleMic,
     addLocalFile,
     removeLocalFile,
+    requestRemoteGalleryList,
     requestRemoteFile,
     requestRemoteVideo,
     requestRemoteVideosList,
