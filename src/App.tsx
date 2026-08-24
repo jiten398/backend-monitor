@@ -374,7 +374,8 @@ export default function App() {
         .from('rooms')
         .select('*')
         .neq('status', 'closed')
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .limit(3);
 
       if (dbRooms) {
         const roomsWithCounts = await Promise.all(
