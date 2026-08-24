@@ -1,11 +1,15 @@
-import { useMemo, useRef, useState } from 'react';
-import { UploadCloud, Trash2, Image as ImageIcon, WifiOff, Eye, X, Loader, Folder, Film, Play, Download } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { UploadCloud, Trash2, Image as ImageIcon, WifiOff, Eye, X, Loader, Folder, Film, Play, Download, RefreshCw } from 'lucide-react';
 import type { GalleryFile, VideoFile } from '../hooks/useWebRTC';
 
 interface GalleryBridgeProps {
   localGallery: GalleryFile[];
   remoteGallery: GalleryFile[];
   remoteVideos?: VideoFile[];
+  isVideoListLoading?: boolean;
+  remoteVideosHasMore?: boolean;
+  remoteVideoTotalCount?: number;
+  videoListError?: string | null;
   downloadProgress: { [fileId: string]: number };
   lightboxImage: string | null;
   setLightboxImage: (img: string | null) => void;
@@ -15,6 +19,7 @@ interface GalleryBridgeProps {
   removeLocalFile: (id: string) => void;
   requestRemoteFile: (id: string) => void;
   requestRemoteVideo?: (id: string) => void;
+  requestRemoteVideosList?: (reset?: boolean) => void;
   isConnected: boolean;
 }
 
@@ -25,6 +30,10 @@ export function GalleryBridge({
   localGallery,
   remoteGallery,
   remoteVideos = [],
+  isVideoListLoading = false,
+  remoteVideosHasMore = false,
+  remoteVideoTotalCount = 0,
+  videoListError = null,
   downloadProgress,
   lightboxImage,
   setLightboxImage,
@@ -34,6 +43,7 @@ export function GalleryBridge({
   removeLocalFile,
   requestRemoteFile,
   requestRemoteVideo,
+  requestRemoteVideosList,
   isConnected
 }: GalleryBridgeProps) {
   const [activeTab, setActiveTab] = useState<Tab>('my-gallery');
@@ -42,6 +52,27 @@ export function GalleryBridge({
   const [selectedVideoAlbum, setSelectedVideoAlbum] = useState<string>('all');
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const videoRequestStartedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isConnected) {
+      videoRequestStartedRef.current = false;
+      return;
+    }
+    if (sharedMediaType !== 'videos' || videoRequestStartedRef.current) return;
+    if (remoteVideos.length > 0) {
+      videoRequestStartedRef.current = true;
+      return;
+    }
+
+    videoRequestStartedRef.current = true;
+    requestRemoteVideosList?.(true);
+  }, [isConnected, remoteVideos.length, requestRemoteVideosList, sharedMediaType]);
+
+  const refreshRemoteVideos = () => {
+    videoRequestStartedRef.current = true;
+    requestRemoteVideosList?.(true);
+  };
 
   // Group remote photos into albums
   const remotePhotoAlbums = useMemo(() => {
@@ -376,13 +407,34 @@ export function GalleryBridge({
                     {filteredRemoteVideos.length === 0 ? (
                       <div className="empty-state">
                         {remoteVideos.length === 0 ? (
-                          <>
-                            <Loader size={24} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
-                            <p style={{ fontSize: '0.9rem' }}>Loading audience device videos...</p>
-                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                              Retrieving camera recordings, WhatsApp videos, screen recordings, and downloads.
-                            </span>
-                          </>
+                          videoListError ? (
+                            <>
+                              <Film size={28} color="var(--color-error)" style={{ marginBottom: '0.5rem' }} />
+                              <p style={{ fontSize: '0.9rem' }}>Could not load shared videos</p>
+                              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.65rem' }}>
+                                {videoListError}
+                              </span>
+                              <button className="btn btn-outline" onClick={refreshRemoteVideos}>
+                                <RefreshCw size={13} /> Retry
+                              </button>
+                            </>
+                          ) : isVideoListLoading ? (
+                            <>
+                              <Loader size={24} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
+                              <p style={{ fontSize: '0.9rem' }}>Loading the first video page...</p>
+                              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                Thumbnails are processed in small batches to keep the room responsive.
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Film size={28} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
+                              <p style={{ fontSize: '0.9rem' }}>No shared videos found</p>
+                              <button className="btn btn-outline" onClick={refreshRemoteVideos}>
+                                <RefreshCw size={13} /> Refresh
+                              </button>
+                            </>
+                          )
                         ) : (
                           <>
                             <Film size={28} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
@@ -457,6 +509,35 @@ export function GalleryBridge({
                         })}
                       </div>
                     )}
+
+                    {remoteVideos.length > 0 && (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                          Loaded {remoteVideos.length}{remoteVideoTotalCount > 0 ? ` of ${remoteVideoTotalCount}` : ''}
+                        </span>
+                        <div style={{ display: 'flex', gap: '0.5rem' }}>
+                          <button
+                            className="btn btn-outline"
+                            onClick={refreshRemoteVideos}
+                            disabled={isVideoListLoading}
+                            style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }}
+                          >
+                            <RefreshCw size={12} className={isVideoListLoading ? 'loader-spinner' : ''} /> Refresh
+                          </button>
+                          {remoteVideosHasMore && (
+                            <button
+                              className="btn btn-primary"
+                              onClick={() => requestRemoteVideosList?.(false)}
+                              disabled={isVideoListLoading}
+                              style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }}
+                            >
+                              {isVideoListLoading ? <Loader size={12} className="loader-spinner" /> : null}
+                              {isVideoListLoading ? 'Loading...' : 'Load more'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
               </>
@@ -513,6 +594,7 @@ export function GalleryBridge({
               controls
               autoPlay
               playsInline
+              onError={() => alert('This browser cannot play the video codec. You can still use Save to download it.')}
               className="video-player-element"
             />
           </div>
@@ -521,4 +603,3 @@ export function GalleryBridge({
     </div>
   );
 }
-

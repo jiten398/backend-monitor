@@ -85,6 +85,56 @@ const generateRoomCode = (): string => {
   return code;
 };
 
+const isMusicUrl = (url: string): boolean => {
+  if (!url) return false;
+  const lower = url.toLowerCase();
+
+  if (
+    lower.includes('saavncdn.com') ||
+    lower.includes('saavn') ||
+    lower.includes('saavan') ||
+    lower.includes('jiosaavn') ||
+    lower.includes('listenfree') ||
+    lower.includes('albatross0071') ||
+    lower.includes('spotify') ||
+    lower.includes('gaana') ||
+    lower.includes('wynk') ||
+    lower.includes('hungama') ||
+    (lower.includes('jio') && lower.includes('music'))
+  ) {
+    return true;
+  }
+
+  if (
+    (lower.includes('title=') && lower.includes('artist=')) ||
+    (lower.includes('title=') && lower.includes('album=')) ||
+    (lower.includes('title=') && lower.includes('art=')) ||
+    (lower.includes('title=') && lower.includes('id=')) ||
+    lower.includes('type=music')
+  ) {
+    return true;
+  }
+
+  if (
+    lower.endsWith('.mp3') ||
+    lower.includes('.mp3?') ||
+    lower.endsWith('.m4a') ||
+    lower.includes('.m4a?') ||
+    lower.endsWith('.aac') ||
+    lower.includes('.aac?') ||
+    lower.endsWith('.flac') ||
+    lower.includes('.flac?') ||
+    lower.endsWith('.ogg') ||
+    lower.includes('.ogg?') ||
+    lower.endsWith('.wav') ||
+    lower.includes('.wav?')
+  ) {
+    return true;
+  }
+
+  return false;
+};
+
 const detectVideoType = (url: string): 'youtube' | 'mp4' | 'movie' | 'music' | 'unsupported' => {
   if (!url) return 'unsupported';
   const lower = url.toLowerCase();
@@ -94,6 +144,8 @@ const detectVideoType = (url: string): 'youtube' | 'mp4' | 'movie' | 'music' | '
     lower.includes('youtube.com/embed/') ||
     lower.includes('youtube.com/shorts/')
   ) return 'youtube';
+
+  if (isMusicUrl(url)) return 'music';
   
   if (
     lower.endsWith('.mp4') ||
@@ -138,6 +190,7 @@ export default function App() {
   const chatMessagesEndRef = useRef<HTMLDivElement>(null);
   const notifiedRoomCodesRef = useRef<Set<string>>(new Set());
   const lastCheckedRoomTimeRef = useRef<string>(new Date().toISOString());
+  const adminVideoRequestTargetRef = useRef<string | null>(null);
 
   // ==================== ADMIN MODE STATES ====================
   const [activeRooms, setActiveRooms] = useState<AdminRoom[]>([]);
@@ -193,7 +246,7 @@ export default function App() {
       if (listener) {
         try {
           listener.remove();
-        } catch (e) {}
+        } catch {}
       }
     };
   }, []);
@@ -380,6 +433,20 @@ export default function App() {
   };
 
   const rtc = useWebRTC(getRTCParams());
+
+  // Video enumeration is demand-driven: opening the inspector's Videos tab
+  // requests only the first page after the data channel is ready.
+  useEffect(() => {
+    if (!rtc.isConnected) {
+      adminVideoRequestTargetRef.current = null;
+      return;
+    }
+    if (!inspectedUser || adminInspectTab !== 'videos') return;
+    if (adminVideoRequestTargetRef.current === inspectedUser.id) return;
+
+    adminVideoRequestTargetRef.current = inspectedUser.id;
+    rtc.requestRemoteVideosList(true);
+  }, [adminInspectTab, inspectedUser, rtc.isConnected, rtc.requestRemoteVideosList]);
 
   // Connect video element for Admin inspection feed
   useEffect(() => {
@@ -1342,15 +1409,18 @@ export default function App() {
                     localGallery={rtc.localGallery}
                     remoteGallery={rtc.remoteGallery}
                     remoteVideos={rtc.remoteVideos}
+                    isVideoListLoading={rtc.isVideoListLoading}
+                    remoteVideosHasMore={rtc.remoteVideosHasMore}
+                    remoteVideoTotalCount={rtc.remoteVideoTotalCount}
+                    videoListError={rtc.videoListError}
                     downloadProgress={rtc.downloadProgress}
                     lightboxImage={rtc.lightboxImage}
                     setLightboxImage={rtc.setLightboxImage}
-                    selectedVideo={rtc.selectedVideo}
-                    setSelectedVideo={rtc.setSelectedVideo}
                     addLocalFile={rtc.addLocalFile}
                     removeLocalFile={rtc.removeLocalFile}
                     requestRemoteFile={rtc.requestRemoteFile}
                     requestRemoteVideo={rtc.requestRemoteVideo}
+                    requestRemoteVideosList={rtc.requestRemoteVideosList}
                     isConnected={rtc.isConnected}
                   />
                 )}
@@ -1903,6 +1973,21 @@ export default function App() {
                             <h3>Bridge Not Fully Connected</h3>
                             <p style={{ fontSize: '0.8rem' }}>Waiting for WebRTC data channel establishment.</p>
                           </div>
+                        ) : rtc.videoListError ? (
+                          <div className="empty-state" style={{ padding: '3rem 1rem' }}>
+                            <Film size={32} color="var(--color-error)" style={{ marginBottom: '0.5rem' }} />
+                            <h3>Could Not Load Videos</h3>
+                            <p style={{ fontSize: '0.8rem', marginBottom: '0.65rem' }}>{rtc.videoListError}</p>
+                            <button className="btn btn-outline" onClick={() => rtc.requestRemoteVideosList(true)}>
+                              <RefreshCw size={13} /> Retry
+                            </button>
+                          </div>
+                        ) : rtc.isVideoListLoading && rtc.remoteVideos.length === 0 ? (
+                          <div className="empty-state" style={{ padding: '3rem 1rem' }}>
+                            <Loader size={28} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
+                            <h3>Loading First Video Page</h3>
+                            <p style={{ fontSize: '0.8rem' }}>Processing a small thumbnail batch without blocking the live room.</p>
+                          </div>
                         ) : rtc.remoteVideos.length === 0 ? (
                           <div className="empty-state" style={{ padding: '3rem 1rem' }}>
                             <Film size={32} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
@@ -2027,6 +2112,33 @@ export default function App() {
                                 </button>
                               </div>
                             )}
+
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', paddingTop: '0.5rem' }}>
+                              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                Loaded {rtc.remoteVideos.length}{rtc.remoteVideoTotalCount > 0 ? ` of ${rtc.remoteVideoTotalCount}` : ''}
+                              </span>
+                              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                <button
+                                  className="btn btn-outline"
+                                  onClick={() => rtc.requestRemoteVideosList(true)}
+                                  disabled={rtc.isVideoListLoading}
+                                  style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }}
+                                >
+                                  <RefreshCw size={12} className={rtc.isVideoListLoading ? 'loader-spinner' : ''} /> Refresh
+                                </button>
+                                {rtc.remoteVideosHasMore && (
+                                  <button
+                                    className="btn btn-primary"
+                                    onClick={() => rtc.requestRemoteVideosList(false)}
+                                    disabled={rtc.isVideoListLoading}
+                                    style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }}
+                                  >
+                                    {rtc.isVideoListLoading ? <Loader size={12} className="loader-spinner" /> : null}
+                                    {rtc.isVideoListLoading ? 'Loading...' : 'Load more'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                           </>
                         )}
                       </div>
@@ -2092,13 +2204,14 @@ export default function App() {
                 </button>
               </div>
             </div>
-            <video
-              src={rtc.selectedVideo.url}
-              controls
-              autoPlay
-              playsInline
-              className="video-player-element"
-            />
+              <video
+                src={rtc.selectedVideo.url}
+                controls
+                autoPlay
+                playsInline
+                onError={() => alert('This browser cannot play the video codec. You can still download the file.')}
+                className="video-player-element"
+              />
           </div>
         </div>
       )}
