@@ -29,16 +29,6 @@ import { FloatingVideo } from './components/FloatingVideo';
 import { VideoPlayer } from './components/VideoPlayer';
 import { GalleryBridge } from './components/GalleryBridge';
 import { useWebRTC } from './hooks/useWebRTC';
-import { LocalNotifications } from '@capacitor/local-notifications';
-import { Filesystem, Directory } from '@capacitor/filesystem';
-import { registerPlugin } from '@capacitor/core';
-
-interface PipPluginType {
-  enterPip(): Promise<{ success: boolean }>;
-  setPipAllowed(options: { allowed: boolean }): Promise<{ success: boolean }>;
-}
-
-const PipPlugin = registerPlugin<PipPluginType>('PipPlugin');
 
 // Interfaces mapping to database schema
 interface Participant {
@@ -205,7 +195,6 @@ export default function App() {
   const [adminGalleryAlbum, setAdminGalleryAlbum] = useState<string>('all');
   const [adminVideoAlbum, setAdminVideoAlbum] = useState<string>('all');
   const [adminTab, setAdminTab] = useState<'rooms' | 'viewers' | 'inspect'>('rooms');
-  const [isSystemPipActive, setIsSystemPipActive] = useState(false);
 
   // Sync isHost reference
   useEffect(() => {
@@ -217,124 +206,17 @@ export default function App() {
     chatMessagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMessages, sidebarTab]);
 
-  // Manage body class for native system PiP mode
+  // Setup browser room-creation notifications with a polling fallback.
   useEffect(() => {
-    if (isSystemPipActive) {
-      document.body.classList.add('system-pip-active');
-    } else {
-      document.body.classList.remove('system-pip-active');
+    if ('Notification' in window && Notification.permission === 'default') {
+      void Notification.requestPermission();
     }
-  }, [isSystemPipActive]);
 
-  // Listen for native Picture-in-Picture mode changes
-  useEffect(() => {
-    const isCapacitor = (window as any).Capacitor !== undefined;
-    let listener: any = null;
-
-    if (isCapacitor) {
-      try {
-        listener = (PipPlugin as any).addListener('pipModeChanged', (data: { isInPipMode: boolean }) => {
-          console.log('System PiP mode changed:', data.isInPipMode);
-          setIsSystemPipActive(data.isInPipMode);
+    const triggerSystemNotification = (hostName: string) => {
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification('WatchSync - New Room', {
+          body: `${hostName} created a room!`
         });
-      } catch (err) {
-        console.warn('Failed to register native PiP listener:', err);
-      }
-    }
-
-    return () => {
-      if (listener) {
-        try {
-          listener.remove();
-        } catch {}
-      }
-    };
-  }, []);
-
-  // Synchronize native PiP allowed state based on active inspect tab and inspected target
-  useEffect(() => {
-    const isCapacitor = (window as any).Capacitor !== undefined;
-    if (!isCapacitor) return;
-
-    if (inspectedUser && adminInspectTab === 'camera') {
-      try {
-        PipPlugin.setPipAllowed({ allowed: true });
-        console.log('Native auto-PiP mode allowed');
-      } catch (err) {
-        console.error('Failed setting auto-PiP:', err);
-      }
-    } else {
-      try {
-        PipPlugin.setPipAllowed({ allowed: false });
-        console.log('Native auto-PiP mode disabled');
-      } catch (err) {
-        console.error('Failed setting auto-PiP:', err);
-      }
-    }
-  }, [inspectedUser, adminInspectTab]);
-
-  // Setup room creation notifications (native Capacitor + browser fallbacks + polling fallback)
-  useEffect(() => {
-    const isCapacitor = (window as any).Capacitor !== undefined;
-
-    const requestNotificationPermission = async () => {
-      try {
-        // Create default channel for Android 8.0+
-        await LocalNotifications.createChannel({
-          id: 'default',
-          name: 'WatchSync Notifications',
-          description: 'Notifications for new room creations',
-          importance: 4, // High importance (banners, sound)
-          visibility: 1, // Public
-          vibration: true,
-          sound: 'default'
-        });
-
-        const status = await LocalNotifications.checkPermissions();
-        if (status.display !== 'granted') {
-          await LocalNotifications.requestPermissions();
-        }
-      } catch (err) {
-        console.warn('Failed checking/requesting notification permissions:', err);
-      }
-    };
-
-    if (isCapacitor) {
-      requestNotificationPermission();
-    } else {
-      // Browser request permission on load
-      if ('Notification' in window && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
-        Notification.requestPermission();
-      }
-    }
-
-    const triggerSystemNotification = async (hostName: string) => {
-      if (isCapacitor) {
-        try {
-          await LocalNotifications.schedule({
-            notifications: [
-              {
-                title: 'WatchSync - New Room',
-                body: `${hostName} created a room!`,
-                id: Math.floor(Math.random() * 1000000),
-                schedule: { at: new Date(Date.now() + 100) },
-                sound: 'default',
-                channelId: 'default'
-              }
-            ]
-          });
-        } catch (err) {
-          console.error('Error scheduling local notification:', err);
-        }
-      } else {
-        // Browser fallback notification
-        if ('Notification' in window) {
-          if (Notification.permission === 'granted') {
-            new Notification('WatchSync - New Room', {
-              body: `${hostName} created a room!`
-            });
-          }
-        }
       }
     };
 
@@ -632,34 +514,15 @@ export default function App() {
     setRole('landing');
   };
 
-  const handleDownloadImage = async (base64Data: string) => {
+  const handleDownloadImage = (base64Data: string) => {
     if (!base64Data) return;
-    const isCapacitor = (window as any).Capacitor !== undefined;
-    
-    if (isCapacitor) {
-      try {
-        const rawBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
-        const filename = `watchsync-shared-${Date.now()}.png`;
 
-        await Filesystem.writeFile({
-          path: filename,
-          data: rawBase64,
-          directory: Directory.Documents,
-        });
-
-        alert(`Saved successfully to Documents: ${filename}`);
-      } catch (err: any) {
-        console.error('Error saving image:', err);
-        alert(`Failed to save image: ${err.message || err}`);
-      }
-    } else {
-      const link = document.createElement('a');
-      link.href = base64Data;
-      link.download = `watchsync-shared-${Date.now()}.png`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    }
+    const link = document.createElement('a');
+    link.href = base64Data;
+    link.download = `watchsync-shared-${Date.now()}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
 
   // ==================== CLIENT PARTY FUNCTIONALITY ====================
@@ -1722,26 +1585,12 @@ export default function App() {
                               />
                               
                               {/* Picture-in-Picture Toggle Overlay */}
-                              {(document.pictureInPictureEnabled || (window as any).Capacitor !== undefined) && (
+                              {document.pictureInPictureEnabled && (
                                 <button
                                   onClick={async (e) => {
                                     e.stopPropagation();
-                                    const isCapacitor = (window as any).Capacitor !== undefined;
-                                    
-                                    if (isCapacitor) {
-                                      try {
-                                        await PipPlugin.enterPip();
-                                      } catch (err) {
-                                        console.error('Failed to enter native system PiP:', err);
-                                        if (adminVideoRef) {
-                                          try {
-                                            await adminVideoRef.requestPictureInPicture();
-                                          } catch (e) {
-                                            console.error('HTML5 PiP fallback error:', e);
-                                          }
-                                        }
-                                      }
-                                    } else if (adminVideoRef) {
+
+                                    if (adminVideoRef) {
                                       try {
                                         if (document.pictureInPictureElement) {
                                           await document.exitPictureInPicture();
