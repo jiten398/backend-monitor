@@ -5,6 +5,9 @@ import type { GalleryFile, VideoFile } from '../hooks/useWebRTC';
 interface GalleryBridgeProps {
   localGallery: GalleryFile[];
   remoteGallery: GalleryFile[];
+  isGalleryListLoading?: boolean;
+  hasLoadedRemoteGallery?: boolean;
+  galleryListError?: string | null;
   remoteVideos?: VideoFile[];
   isVideoListLoading?: boolean;
   remoteVideosHasMore?: boolean;
@@ -17,6 +20,7 @@ interface GalleryBridgeProps {
   setSelectedVideo?: (v: { url: string; name: string; duration: number; size: number } | null) => void;
   addLocalFile: (file: File) => Promise<void>;
   removeLocalFile: (id: string) => void;
+  requestRemoteGalleryList?: () => void;
   requestRemoteFile: (id: string) => void;
   requestRemoteVideo?: (id: string) => void;
   requestRemoteVideosList?: (reset?: boolean) => void;
@@ -29,6 +33,9 @@ type SharedMediaType = 'photos' | 'videos';
 export function GalleryBridge({
   localGallery,
   remoteGallery,
+  isGalleryListLoading = false,
+  hasLoadedRemoteGallery = false,
+  galleryListError = null,
   remoteVideos = [],
   isVideoListLoading = false,
   remoteVideosHasMore = false,
@@ -41,6 +48,7 @@ export function GalleryBridge({
   setSelectedVideo,
   addLocalFile,
   removeLocalFile,
+  requestRemoteGalleryList,
   requestRemoteFile,
   requestRemoteVideo,
   requestRemoteVideosList,
@@ -309,13 +317,32 @@ export function GalleryBridge({
 
                     {filteredRemoteGallery.length === 0 ? (
                       <div className="empty-state">
-                        {remoteGallery.length === 0 ? (
+                        {galleryListError ? (
+                          <>
+                            <ImageIcon size={28} color="var(--color-error)" style={{ marginBottom: '0.5rem' }} />
+                            <p style={{ fontSize: '0.9rem' }}>Could not load shared photos</p>
+                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.65rem' }}>
+                              {galleryListError}
+                            </span>
+                            <button className="btn btn-outline" onClick={() => requestRemoteGalleryList?.()}>
+                              <RefreshCw size={13} /> Retry
+                            </button>
+                          </>
+                        ) : isGalleryListLoading && !hasLoadedRemoteGallery ? (
                           <>
                             <Loader size={24} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
                             <p style={{ fontSize: '0.9rem' }}>Loading audience pictures & albums...</p>
                             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                               Retrieving camera roll, screenshots, downloads, and social media.
                             </span>
+                          </>
+                        ) : remoteGallery.length === 0 ? (
+                          <>
+                            <ImageIcon size={28} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
+                            <p style={{ fontSize: '0.9rem' }}>No shared photos found</p>
+                            <button className="btn btn-outline" onClick={() => requestRemoteGalleryList?.()}>
+                              <RefreshCw size={13} /> Refresh
+                            </button>
                           </>
                         ) : (
                           <>
