@@ -451,9 +451,11 @@ export default function App() {
 
   // Connect video element for Admin inspection feed
   useEffect(() => {
-    if (adminVideoRef && rtc.remoteStream) {
-      adminVideoRef.srcObject = rtc.remoteStream;
-      adminVideoRef.play().catch(err => console.warn('Admin video play error:', err));
+    if (adminVideoRef) {
+      adminVideoRef.srcObject = rtc.remoteStream || null;
+      if (rtc.remoteStream) {
+        adminVideoRef.play().catch(err => console.warn('Admin video play error:', err));
+      }
     }
   }, [adminVideoRef, rtc.remoteStream]);
 
@@ -465,7 +467,6 @@ export default function App() {
         console.log('Inspected user left the room, closing feed');
         rtc.endCall();
         setInspectedUser(null);
-        alert('The inspected user has disconnected or left the room.');
       }
     }
   }, [adminParticipants, inspectedUser, role]);
