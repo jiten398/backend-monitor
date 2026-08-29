@@ -358,6 +358,7 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
         setIsConnected(true);
       } else if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
         setIsConnected(false);
+        setRemoteStream(null);
       }
     };
 
@@ -367,20 +368,19 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
         setIsConnected(true);
       } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
         setIsConnected(false);
+        setRemoteStream(null);
       }
     };
 
     pc.ontrack = (event) => {
-      console.log('Received remote track:', event.track.kind);
+      console.log('Received remote track:', event.track.kind, event.track.id);
       if (event.streams && event.streams[0]) {
         setRemoteStream(event.streams[0]);
       } else {
         setRemoteStream(prev => {
-          const stream = prev || new MediaStream();
-          if (!stream.getTracks().some(t => t.id === event.track.id)) {
-            stream.addTrack(event.track);
-          }
-          return new MediaStream(stream.getTracks());
+          const stream = prev ? new MediaStream(prev.getTracks().filter(t => t.kind !== event.track.kind)) : new MediaStream();
+          stream.addTrack(event.track);
+          return stream;
         });
       }
     };
@@ -462,6 +462,7 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     chunksBufferRef.current = {};
     setRemoteGallery([]);
     setDownloadProgress({});
+    setRemoteStream(null);
     
     // Ensure signaling channel subscription is ready
     let attempts = 0;
