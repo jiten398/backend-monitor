@@ -371,7 +371,8 @@ export default function App() {
           .select('code, host_name, created_at')
           .gt('created_at', lastCheckedRoomTimeRef.current)
           .neq('status', 'closed')
-          .order('created_at', { ascending: false });
+          .order('created_at', { ascending: false })
+          .limit(3);
 
         if (newRooms && newRooms.length > 0) {
           // Update the ref to the latest room timestamp to avoid duplicate notifications
@@ -492,7 +493,8 @@ export default function App() {
         .from('rooms')
         .select('*')
         .neq('status', 'closed')
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .limit(3);
 
       if (dbRooms) {
         const roomsWithCounts = await Promise.all(
