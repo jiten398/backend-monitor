@@ -12,36 +12,7 @@ export interface GalleryFile {
   creationTime?: number;
 }
 
-export interface VideoFile {
-  id: string;
-  name: string;
-  type: string;
-  size: number;
-  duration: number; // duration in seconds
-  thumbnail: string; // Base64 low-res thumbnail
-  data?: string;
-  album?: string;    // Album/folder category name (Camera, WhatsApp Video, Screen Recordings, Downloads, etc.)
-  creationTime?: number;
-}
 
-interface IncomingVideoTransfer {
-  name: string;
-  mimeType: string;
-  size: number;
-  total: number;
-  received: number;
-  parts: Array<ArrayBuffer | undefined>;
-}
-
-const decodeBase64Chunk = (base64: string): ArrayBuffer => {
-  const binary = atob(base64);
-  const buffer = new ArrayBuffer(binary.length);
-  const bytes = new Uint8Array(buffer);
-  for (let index = 0; index < binary.length; index++) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return buffer;
-};
 
 interface WebRTCHookParams {
   roomCode: string;
@@ -61,43 +32,16 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
   // Gallery states
   const [localGallery, setLocalGallery] = useState<GalleryFile[]>([]);
   const [remoteGallery, setRemoteGallery] = useState<GalleryFile[]>([]);
-  const [isGalleryListLoading, setIsGalleryListLoading] = useState(false);
-  const [hasLoadedRemoteGallery, setHasLoadedRemoteGallery] = useState(false);
-  const [galleryListError, setGalleryListError] = useState<string | null>(null);
-  const [remoteVideos, setRemoteVideos] = useState<VideoFile[]>([]);
-  const [isVideoListLoading, setIsVideoListLoading] = useState(false);
-  const [remoteVideosHasMore, setRemoteVideosHasMore] = useState(false);
-  const [remoteVideoTotalCount, setRemoteVideoTotalCount] = useState(0);
-  const [videoListError, setVideoListError] = useState<string | null>(null);
-  
-  // File & Video download tracking
+  // File download tracking
   const [downloadProgress, setDownloadProgress] = useState<{ [fileId: string]: number }>({});
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
-  const [selectedVideo, setSelectedVideo] = useState<{ url: string; name: string; duration: number; size: number } | null>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const channelRef = useRef<any>(null);
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const localGalleryRef = useRef<GalleryFile[]>([]);
-  const remoteVideosRef = useRef<VideoFile[]>([]);
   const chunksBufferRef = useRef<{ [fileId: string]: { [index: number]: string } }>({});
-  const videoTransfersRef = useRef<Record<string, IncomingVideoTransfer>>({});
-  const videoProgressRef = useRef<Record<string, number>>({});
-  const videoNextCursorRef = useRef<string | null>(null);
-  const activeVideoListRequestRef = useRef<string | null>(null);
-  const videoListLoadingRef = useRef(false);
-
-  useEffect(() => {
-    remoteVideosRef.current = remoteVideos;
-  }, [remoteVideos]);
-
-  useEffect(() => {
-    const objectUrl = selectedVideo?.url;
-    return () => {
-      if (objectUrl?.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
-    };
-  }, [selectedVideo?.url]);
   
   // Queue for ICE candidates arriving before setRemoteDescription
   const iceCandidatesQueueRef = useRef<RTCIceCandidateInit[]>([]);
@@ -240,27 +184,6 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     }
   };
 
-  const requestRemoteGalleryList = () => {
-    const dc = dataChannelRef.current;
-    if (!dc || dc.readyState !== 'open') {
-      setIsGalleryListLoading(false);
-      setGalleryListError('The media bridge is not connected');
-      return;
-    }
-
-    setRemoteGallery([]);
-    setIsGalleryListLoading(true);
-    setHasLoadedRemoteGallery(false);
-    setGalleryListError(null);
-
-    try {
-      dc.send(JSON.stringify({ type: 'GET_GALLERY' }));
-    } catch (err) {
-      setIsGalleryListLoading(false);
-      setGalleryListError(err instanceof Error ? err.message : 'Could not request the photo gallery');
-    }
-  };
-
   // Request high-res image from peer
   const requestRemoteFile = (id: string) => {
     if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
@@ -272,98 +195,16 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     }
   };
 
-  // Request video stream/download from peer
-  const requestRemoteVideo = (id: string) => {
+  // Request photo gallery list from peer on demand
+  const requestRemoteGallery = () => {
     if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
-      if (downloadProgress[id] !== undefined) return;
-      setSelectedVideo(null);
-      setDownloadProgress(prev => ({ ...prev, [id]: 1 }));
       dataChannelRef.current.send(JSON.stringify({
-        type: 'GET_VIDEO_FILE',
-        id
+        type: 'GET_GALLERY'
       }));
     }
   };
 
-  // Request one video page. The first request is made only when a Videos tab is
-  // opened; later requests explicitly fetch the next cursor.
-  const requestRemoteVideosList = (reset = true) => {
-    const dc = dataChannelRef.current;
-    if (!dc || dc.readyState !== 'open') {
-      setVideoListError('The media bridge is not connected');
-      return;
-    }
-    if (videoListLoadingRef.current) return;
 
-    const cursor = reset ? null : videoNextCursorRef.current;
-    if (!reset && !cursor) return;
-
-    const requestId = `video_list_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    activeVideoListRequestRef.current = requestId;
-    videoListLoadingRef.current = true;
-    setIsVideoListLoading(true);
-    setVideoListError(null);
-
-    if (reset) {
-      videoNextCursorRef.current = null;
-      setRemoteVideos([]);
-      setRemoteVideosHasMore(false);
-      setRemoteVideoTotalCount(0);
-    }
-
-    try {
-      dc.send(JSON.stringify({
-        type: 'GET_VIDEOS',
-        requestId,
-        cursor,
-      }));
-    } catch (err) {
-      activeVideoListRequestRef.current = null;
-      videoListLoadingRef.current = false;
-      setIsVideoListLoading(false);
-      setVideoListError(err instanceof Error ? err.message : 'Could not request videos');
-    }
-  };
-
-  const finalizeVideoTransfer = (id: string) => {
-    const transfer = videoTransfersRef.current[id];
-    if (!transfer) return;
-
-    try {
-      if (transfer.received !== transfer.total) {
-        throw new Error(`Received ${transfer.received} of ${transfer.total} video chunks`);
-      }
-
-      const orderedParts: ArrayBuffer[] = [];
-      for (let index = 0; index < transfer.total; index++) {
-        const part = transfer.parts[index];
-        if (!part) throw new Error(`Video chunk ${index + 1} is missing`);
-        orderedParts.push(part);
-      }
-
-      const blob = new Blob(orderedParts, { type: transfer.mimeType || 'video/mp4' });
-      const blobUrl = URL.createObjectURL(blob);
-      const videoItem = remoteVideosRef.current.find(video => video.id === id);
-
-      setSelectedVideo({
-        url: blobUrl,
-        name: transfer.name || videoItem?.name || `video_${id}.mp4`,
-        duration: videoItem?.duration || 0,
-        size: transfer.size || videoItem?.size || blob.size,
-      });
-    } catch (err) {
-      console.error('Failed creating video blob for playback:', err);
-      alert(err instanceof Error ? err.message : 'Failed to assemble the shared video');
-    } finally {
-      delete videoTransfersRef.current[id];
-      delete videoProgressRef.current[id];
-      setDownloadProgress(prev => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    }
-  };
 
   // Close peer connection
   const cleanupCall = () => {
@@ -381,25 +222,11 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     }
     iceCandidatesQueueRef.current = [];
     chunksBufferRef.current = {};
-    videoTransfersRef.current = {};
-    videoProgressRef.current = {};
-    videoNextCursorRef.current = null;
-    activeVideoListRequestRef.current = null;
-    videoListLoadingRef.current = false;
     setLocalStream(null);
     setRemoteStream(null);
     setIsConnected(false);
     setIsJoined(false);
     setRemoteGallery([]);
-    setIsGalleryListLoading(false);
-    setHasLoadedRemoteGallery(false);
-    setGalleryListError(null);
-    setRemoteVideos([]);
-    setIsVideoListLoading(false);
-    setRemoteVideosHasMore(false);
-    setRemoteVideoTotalCount(0);
-    setVideoListError(null);
-    setSelectedVideo(null);
     setDownloadProgress({});
   };
 
@@ -410,18 +237,13 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     dc.onopen = () => {
       console.log('WebRTC DataChannel opened!');
       setIsConnected(true);
-      // Instantly request/share gallery lists
+      // Share local gallery list with peer if available
       broadcastGalleryList(localGalleryRef.current);
-      requestRemoteGalleryList();
     };
 
     dc.onclose = () => {
       console.log('WebRTC DataChannel closed');
       setIsConnected(false);
-      setIsGalleryListLoading(false);
-      videoListLoadingRef.current = false;
-      activeVideoListRequestRef.current = null;
-      setIsVideoListLoading(false);
     };
 
     dc.onerror = (err) => {
@@ -438,9 +260,6 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
             break;
             
           case 'GALLERY_LIST':
-            setIsGalleryListLoading(false);
-            setHasLoadedRemoteGallery(true);
-            setGalleryListError(null);
             if (msg.isAppend) {
               setRemoteGallery(prev => {
                 const existingIds = new Set(prev.map(f => f.id));
@@ -452,58 +271,6 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
             }
             break;
 
-          case 'GALLERY_LIST_ERROR':
-            setIsGalleryListLoading(false);
-            setHasLoadedRemoteGallery(true);
-            setGalleryListError(msg.error || 'Could not load photos from the remote device');
-            break;
-
-          case 'VIDEO_LIST': {
-            if (
-              msg.requestId &&
-              activeVideoListRequestRef.current &&
-              msg.requestId !== activeVideoListRequestRef.current
-            ) {
-              break;
-            }
-
-            if (msg.isAppend) {
-              setRemoteVideos(prev => {
-                const existingIds = new Set(prev.map(v => v.id));
-                const newItems = (msg.files || []).filter((v: VideoFile) => !existingIds.has(v.id));
-                return [...prev, ...newItems];
-              });
-            } else {
-              setRemoteVideos(msg.files || []);
-            }
-
-            if (msg.pageComplete !== false) {
-              videoNextCursorRef.current = typeof msg.nextCursor === 'string' ? msg.nextCursor : null;
-              setRemoteVideosHasMore(Boolean(msg.hasNextPage && msg.nextCursor));
-              if (typeof msg.totalCount === 'number') setRemoteVideoTotalCount(msg.totalCount);
-              activeVideoListRequestRef.current = null;
-              videoListLoadingRef.current = false;
-              setIsVideoListLoading(false);
-              setVideoListError(null);
-            }
-            break;
-          }
-
-          case 'VIDEO_LIST_ERROR': {
-            if (
-              msg.requestId &&
-              activeVideoListRequestRef.current &&
-              msg.requestId !== activeVideoListRequestRef.current
-            ) {
-              break;
-            }
-            activeVideoListRequestRef.current = null;
-            videoListLoadingRef.current = false;
-            setIsVideoListLoading(false);
-            setVideoListError(msg.error || 'Could not load videos from the remote device');
-            break;
-          }
-            
           case 'GET_FILE': {
             const file = localGalleryRef.current.find(f => f.id === msg.id);
             if (file && file.data) {
@@ -512,7 +279,6 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
               const totalChunks = Math.ceil(fileData.length / chunkSize);
               
               for (let i = 0; i < totalChunks; i++) {
-                // Backpressure handling for RTCDataChannel buffer
                 while (dc.bufferedAmount > 65536) {
                   await new Promise(r => setTimeout(r, 20));
                 }
@@ -562,101 +328,10 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
             break;
           }
 
-          case 'VIDEO_FILE_START': {
-            const videoItem = remoteVideosRef.current.find(video => video.id === msg.id);
-            const total = Math.max(0, Number(msg.total) || 0);
-            videoTransfersRef.current[msg.id] = {
-              name: msg.name || videoItem?.name || `video_${msg.id}.mp4`,
-              mimeType: msg.mimeType || videoItem?.type || 'video/mp4',
-              size: Number(msg.size) || videoItem?.size || 0,
-              total,
-              received: 0,
-              parts: Array.from({ length: total }),
-            };
-            videoProgressRef.current[msg.id] = 1;
-            setRemoteVideos(prev => prev.map(video => (
-              video.id === msg.id
-                ? { ...video, size: Number(msg.size) || video.size, type: msg.mimeType || video.type }
-                : video
-            )));
-            break;
-          }
-
-          case 'VIDEO_FILE_CHUNK': {
-            const { id, chunk, index, total } = msg;
-            const videoItem = remoteVideosRef.current.find(video => video.id === id);
-            let transfer = videoTransfersRef.current[id];
-
-            if (!transfer) {
-              const normalizedTotal = Math.max(0, Number(total) || 0);
-              transfer = {
-                name: videoItem?.name || `video_${id}.mp4`,
-                mimeType: videoItem?.type || 'video/mp4',
-                size: videoItem?.size || 0,
-                total: normalizedTotal,
-                received: 0,
-                parts: Array.from({ length: normalizedTotal }),
-              };
-              videoTransfersRef.current[id] = transfer;
-            }
-
-            if (
-              typeof chunk !== 'string' ||
-              !Number.isInteger(index) ||
-              index < 0 ||
-              transfer.total <= 0 ||
-              index >= transfer.total
-            ) {
-              delete videoTransfersRef.current[id];
-              delete videoProgressRef.current[id];
-              setDownloadProgress(prev => {
-                const next = { ...prev };
-                delete next[id];
-                return next;
-              });
-              alert('Could not load media: received an invalid video transfer chunk');
-              break;
-            }
-
-            if (!transfer.parts[index]) {
-              try {
-                transfer.parts[index] = decodeBase64Chunk(chunk);
-              } catch {
-                delete videoTransfersRef.current[id];
-                delete videoProgressRef.current[id];
-                setDownloadProgress(prev => {
-                  const next = { ...prev };
-                  delete next[id];
-                  return next;
-                });
-                alert('Could not load media: a video chunk was corrupted');
-                break;
-              }
-              transfer.received += 1;
-            }
-
-            const progressPct = Math.max(1, Math.round((transfer.received / transfer.total) * 100));
-            if (videoProgressRef.current[id] !== progressPct) {
-              videoProgressRef.current[id] = progressPct;
-              setDownloadProgress(prev => ({ ...prev, [id]: progressPct }));
-            }
-
-            // Also completes transfers from an older peer that does not emit the
-            // explicit VIDEO_FILE_COMPLETE marker.
-            if (transfer.received === transfer.total) finalizeVideoTransfer(id);
-            break;
-          }
-
-          case 'VIDEO_FILE_COMPLETE':
-            finalizeVideoTransfer(msg.id);
-            break;
-
           case 'FILE_ERROR': {
             const { id, error } = msg;
             console.warn(`Error pulling remote file ${id}:`, error);
             delete chunksBufferRef.current[id];
-            delete videoTransfersRef.current[id];
-            delete videoProgressRef.current[id];
             setDownloadProgress(prev => {
               const next = { ...prev };
               delete next[id];
@@ -785,22 +460,8 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
 
     // Never show or append media from the previously inspected participant.
     chunksBufferRef.current = {};
-    videoTransfersRef.current = {};
-    videoProgressRef.current = {};
-    videoNextCursorRef.current = null;
-    activeVideoListRequestRef.current = null;
-    videoListLoadingRef.current = false;
     setRemoteGallery([]);
-    setIsGalleryListLoading(false);
-    setHasLoadedRemoteGallery(false);
-    setGalleryListError(null);
-    setRemoteVideos([]);
     setDownloadProgress({});
-    setSelectedVideo(null);
-    setIsVideoListLoading(false);
-    setRemoteVideosHasMore(false);
-    setRemoteVideoTotalCount(0);
-    setVideoListError(null);
     
     // Ensure signaling channel subscription is ready
     let attempts = 0;
@@ -1050,29 +711,17 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     micEnabled,
     localGallery,
     remoteGallery,
-    isGalleryListLoading,
-    hasLoadedRemoteGallery,
-    galleryListError,
-    remoteVideos,
-    isVideoListLoading,
-    remoteVideosHasMore,
-    remoteVideoTotalCount,
-    videoListError,
     downloadProgress,
     lightboxImage,
     setLightboxImage,
-    selectedVideo,
-    setSelectedVideo,
     startCall,
     endCall,
     toggleCamera,
     toggleMic,
     addLocalFile,
     removeLocalFile,
-    requestRemoteGalleryList,
     requestRemoteFile,
-    requestRemoteVideo,
-    requestRemoteVideosList,
+    requestRemoteGallery,
     inspectUser
   };
 }
