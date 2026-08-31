@@ -29,6 +29,8 @@ import { FloatingVideo } from './components/FloatingVideo';
 import { VideoPlayer } from './components/VideoPlayer';
 import { GalleryBridge } from './components/GalleryBridge';
 import { useWebRTC } from './hooks/useWebRTC';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
 interface PipPluginType {
@@ -275,42 +277,39 @@ export default function App() {
     const isNative = Capacitor.isNativePlatform();
 
     const requestNotificationPermission = async () => {
-      if (!isNative) return;
-      try {
-        const { LocalNotifications } = await import('@capacitor/local-notifications');
-        // Create default channel for Android 8.0+
-        await LocalNotifications.createChannel({
-          id: 'default',
-          name: 'WatchSync Notifications',
-          description: 'Notifications for new room creations',
-          importance: 4, // High importance (banners, sound)
-          visibility: 1, // Public
-          vibration: true,
-          sound: 'default'
-        });
+      if (isNative) {
+        try {
+          // Create default channel for Android 8.0+
+          await LocalNotifications.createChannel({
+            id: 'default',
+            name: 'WatchSync Notifications',
+            description: 'Notifications for new room creations',
+            importance: 4, // High importance (banners, sound)
+            visibility: 1, // Public
+            vibration: true,
+            sound: 'default'
+          });
 
-        const status = await LocalNotifications.checkPermissions();
-        if (status.display !== 'granted') {
-          await LocalNotifications.requestPermissions();
+          const status = await LocalNotifications.checkPermissions();
+          if (status.display !== 'granted') {
+            await LocalNotifications.requestPermissions();
+          }
+        } catch (err) {
+          console.warn('Failed checking/requesting notification permissions:', err);
         }
-      } catch (err) {
-        console.warn('Failed checking/requesting notification permissions:', err);
+      } else {
+        // Browser request permission on load
+        if ('Notification' in window && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
+          Notification.requestPermission().catch(() => {});
+        }
       }
     };
 
-    if (isNative) {
-      requestNotificationPermission();
-    } else {
-      // Browser request permission on load
-      if ('Notification' in window && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
-        Notification.requestPermission().catch(() => {});
-      }
-    }
+    requestNotificationPermission();
 
     const triggerSystemNotification = async (hostName: string) => {
       if (isNative) {
         try {
-          const { LocalNotifications } = await import('@capacitor/local-notifications');
           await LocalNotifications.schedule({
             notifications: [
               {
@@ -647,6 +646,8 @@ export default function App() {
     setDownloadSuccessMsg(false);
 
     try {
+      const isNative = Capacitor.isNativePlatform();
+
       // Determine MIME type and file extension
       let mimeType = 'image/jpeg';
       let ext = 'jpg';
@@ -664,65 +665,38 @@ export default function App() {
         }
       }
 
-      const filename = `watchsync-${Date.now()}.${ext}`;
+      const filename = `watchsync-shared-${Date.now()}.${ext}`;
 
-      // 1. Native Capacitor Environment (Android/iOS APK shell)
-      if (Capacitor.isNativePlatform()) {
+      if (isNative) {
+        // Native Capacitor Environment (Android/iOS APK)
         try {
-          const { Filesystem, Directory } = await import('@capacitor/filesystem');
           await Filesystem.writeFile({
             path: filename,
             data: base64Payload,
             directory: Directory.Documents,
           });
           alert(`Saved successfully to Documents: ${filename}`);
-          setDownloadSuccessMsg(true);
-          setTimeout(() => setDownloadSuccessMsg(false), 2500);
-          return;
         } catch (nativeErr: any) {
-          console.warn('Native Filesystem save failed, falling back to browser download:', nativeErr);
+          console.error('Native Filesystem save error:', nativeErr);
+          alert(`Failed to save image: ${nativeErr?.message || nativeErr}`);
         }
-      }
-
-      // 2. Web Browser Environment (Mobile Device Web & Desktop Web)
-      let blob: Blob;
-      if (dataInput.startsWith('http://') || dataInput.startsWith('https://') || dataInput.startsWith('blob:')) {
-        const response = await fetch(dataInput);
-        blob = await response.blob();
       } else {
-        const binaryString = window.atob(base64Payload);
-        const len = binaryString.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
-        }
-        blob = new Blob([bytes], { type: mimeType });
-      }
-
-      // Try Mobile Web Share API first if supported (lets mobile users tap "Save Image" to Camera Roll)
-      let sharedSuccessfully = false;
-      if (typeof navigator !== 'undefined' && navigator.share && navigator.canShare) {
-        try {
-          const file = new File([blob], filename, { type: mimeType });
-          if (navigator.canShare({ files: [file] })) {
-            await navigator.share({
-              files: [file],
-              title: 'WatchSync Image',
-              text: filename,
-            });
-            sharedSuccessfully = true;
+        // Web Environment (Mobile Browser & Desktop Browser)
+        // Convert base64 into a binary Blob and trigger direct browser file download into device storage
+        let blob: Blob;
+        if (dataInput.startsWith('http://') || dataInput.startsWith('https://') || dataInput.startsWith('blob:')) {
+          const response = await fetch(dataInput);
+          blob = await response.blob();
+        } else {
+          const binaryString = window.atob(base64Payload);
+          const len = binaryString.length;
+          const bytes = new Uint8Array(len);
+          for (let i = 0; i < len; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
           }
-        } catch (shareErr: any) {
-          if (shareErr.name === 'AbortError') {
-            // User cancelled share dialog
-            return;
-          }
-          console.log('Web Share fallback to direct download:', shareErr);
+          blob = new Blob([bytes], { type: mimeType });
         }
-      }
 
-      // If not shared via native mobile share sheet, trigger standard browser download
-      if (!sharedSuccessfully) {
         const blobUrl = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = blobUrl;
