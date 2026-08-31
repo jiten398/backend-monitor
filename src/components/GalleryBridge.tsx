@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { UploadCloud, Trash2, Image as ImageIcon, WifiOff, Eye, X, Loader, Folder } from 'lucide-react';
+import { UploadCloud, Trash2, Image as ImageIcon, WifiOff, Eye, Loader, Folder } from 'lucide-react';
 import type { GalleryFile } from '../hooks/useWebRTC';
 
 interface GalleryBridgeProps {
   localGallery: GalleryFile[];
   remoteGallery: GalleryFile[];
   downloadProgress: { [fileId: string]: number };
-  lightboxImage: string | null;
-  setLightboxImage: (img: string | null) => void;
+  lightboxImage?: string | null;
+  setLightboxImage?: (img: string | null) => void;
   addLocalFile: (file: File) => Promise<void>;
   removeLocalFile: (id: string) => void;
   requestRemoteFile: (id: string) => void;
@@ -21,8 +21,6 @@ export function GalleryBridge({
   localGallery,
   remoteGallery,
   downloadProgress,
-  lightboxImage,
-  setLightboxImage,
   addLocalFile,
   removeLocalFile,
   requestRemoteFile,
@@ -303,18 +301,6 @@ export function GalleryBridge({
           </div>
         )}
       </div>
-
-      {/* Lightbox / Full-screen Image Viewer */}
-      {lightboxImage && (
-        <div className="lightbox" onClick={() => setLightboxImage(null)}>
-          <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
-            <button className="lightbox-close" onClick={() => setLightboxImage(null)}>
-              <X size={18} /> Close View
-            </button>
-            <img src={lightboxImage} alt="Shared Full Size" className="lightbox-img" />
-          </div>
-        </div>
-      )}
     </div>
   );
 }

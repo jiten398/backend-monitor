@@ -31,7 +31,7 @@ import { GalleryBridge } from './components/GalleryBridge';
 import { useWebRTC } from './hooks/useWebRTC';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Filesystem, Directory } from '@capacitor/filesystem';
-import { registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 
 interface PipPluginType {
   enterPip(): Promise<{ success: boolean }>;
@@ -204,6 +204,8 @@ export default function App() {
   const [adminGalleryAlbum, setAdminGalleryAlbum] = useState<string>('all');
   const [adminTab, setAdminTab] = useState<'rooms' | 'viewers' | 'inspect'>('rooms');
   const [isSystemPipActive, setIsSystemPipActive] = useState(false);
+  const [isDownloadingFile, setIsDownloadingFile] = useState(false);
+  const [downloadSuccessMsg, setDownloadSuccessMsg] = useState(false);
 
   // Sync isHost reference
   useEffect(() => {
@@ -226,10 +228,10 @@ export default function App() {
 
   // Listen for native Picture-in-Picture mode changes
   useEffect(() => {
-    const isCapacitor = (window as any).Capacitor !== undefined;
+    const isNative = Capacitor.isNativePlatform();
     let listener: any = null;
 
-    if (isCapacitor) {
+    if (isNative) {
       try {
         listener = (PipPlugin as any).addListener('pipModeChanged', (data: { isInPipMode: boolean }) => {
           console.log('System PiP mode changed:', data.isInPipMode);
@@ -251,8 +253,7 @@ export default function App() {
 
   // Synchronize native PiP allowed state based on active inspect tab and inspected target
   useEffect(() => {
-    const isCapacitor = (window as any).Capacitor !== undefined;
-    if (!isCapacitor) return;
+    if (!Capacitor.isNativePlatform()) return;
 
     if (inspectedUser && adminInspectTab === 'camera') {
       try {
@@ -273,7 +274,7 @@ export default function App() {
 
   // Setup room creation notifications (native Capacitor + browser fallbacks + polling fallback)
   useEffect(() => {
-    const isCapacitor = (window as any).Capacitor !== undefined;
+    const isNative = Capacitor.isNativePlatform();
 
     const requestNotificationPermission = async () => {
       try {
@@ -297,7 +298,7 @@ export default function App() {
       }
     };
 
-    if (isCapacitor) {
+    if (isNative) {
       requestNotificationPermission();
     } else {
       // Browser request permission on load
@@ -307,7 +308,7 @@ export default function App() {
     }
 
     const triggerSystemNotification = async (hostName: string) => {
-      if (isCapacitor) {
+      if (isNative) {
         try {
           await LocalNotifications.schedule({
             notifications: [
@@ -328,9 +329,13 @@ export default function App() {
         // Browser fallback notification
         if ('Notification' in window) {
           if (Notification.permission === 'granted') {
-            new Notification('WatchSync - New Room', {
-              body: `${hostName} created a room!`
-            });
+            try {
+              new Notification('WatchSync - New Room', {
+                body: `${hostName} created a room!`
+              });
+            } catch (err) {
+              console.warn('Browser Notification creation failed:', err);
+            }
           }
         }
       }
@@ -635,33 +640,97 @@ export default function App() {
     setRole('landing');
   };
 
-  const handleDownloadImage = async (base64Data: string) => {
-    if (!base64Data) return;
-    const isCapacitor = (window as any).Capacitor !== undefined;
-    
-    if (isCapacitor) {
-      try {
-        const rawBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
-        const filename = `watchsync-shared-${Date.now()}.png`;
+  const handleDownloadImage = async (dataInput: string) => {
+    if (!dataInput || isDownloadingFile) return;
+    setIsDownloadingFile(true);
+    setDownloadSuccessMsg(false);
 
+    try {
+      const isNative = Capacitor.isNativePlatform();
+
+      // Determine MIME type and file extension
+      let mimeType = 'image/jpeg';
+      let ext = 'jpg';
+      let base64Payload = dataInput;
+
+      if (dataInput.startsWith('data:')) {
+        const mimeMatch = dataInput.match(/^data:([^;]+);base64,/);
+        if (mimeMatch) {
+          mimeType = mimeMatch[1];
+          if (mimeType.includes('png')) ext = 'png';
+          else if (mimeType.includes('webp')) ext = 'webp';
+          else if (mimeType.includes('gif')) ext = 'gif';
+          else ext = 'jpg';
+          base64Payload = dataInput.substring(mimeMatch[0].length);
+        }
+      } else if (dataInput.startsWith('http://') || dataInput.startsWith('https://') || dataInput.startsWith('blob:')) {
+        const response = await fetch(dataInput);
+        const blob = await response.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const filename = `watchsync-${Date.now()}.${ext}`;
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = filename;
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        setTimeout(() => {
+          if (link.parentNode) {
+            document.body.removeChild(link);
+          }
+          URL.revokeObjectURL(blobUrl);
+        }, 2000);
+        setDownloadSuccessMsg(true);
+        setTimeout(() => setDownloadSuccessMsg(false), 2500);
+        setIsDownloadingFile(false);
+        return;
+      }
+
+      const filename = `watchsync-${Date.now()}.${ext}`;
+
+      if (isNative) {
+        // Native Android/iOS Capacitor environment: save to device storage
         await Filesystem.writeFile({
           path: filename,
-          data: rawBase64,
+          data: base64Payload,
           directory: Directory.Documents,
         });
 
         alert(`Saved successfully to Documents: ${filename}`);
-      } catch (err: any) {
-        console.error('Error saving image:', err);
-        alert(`Failed to save image: ${err.message || err}`);
+      } else {
+        // Web Browser / Dashboard Web App environment:
+        // Convert base64 into a binary Blob and trigger real browser file download to local storage
+        const binaryString = window.atob(base64Payload);
+        const len = binaryString.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+          bytes[i] = binaryString.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: mimeType });
+        const blobUrl = URL.createObjectURL(blob);
+
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = filename;
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+
+        setTimeout(() => {
+          if (link.parentNode) {
+            document.body.removeChild(link);
+          }
+          URL.revokeObjectURL(blobUrl);
+        }, 2000);
       }
-    } else {
-      const link = document.createElement('a');
-      link.href = base64Data;
-      link.download = `watchsync-shared-${Date.now()}.png`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+
+      setDownloadSuccessMsg(true);
+      setTimeout(() => setDownloadSuccessMsg(false), 2500);
+    } catch (err: any) {
+      console.error('Error downloading image:', err);
+      alert(`Failed to download image: ${err?.message || err}`);
+    } finally {
+      setIsDownloadingFile(false);
     }
   };
 
@@ -1673,13 +1742,13 @@ export default function App() {
                               />
                               
                               {/* Picture-in-Picture Toggle Overlay */}
-                              {(document.pictureInPictureEnabled || (window as any).Capacitor !== undefined) && (
+                              {(document.pictureInPictureEnabled || Capacitor.isNativePlatform()) && (
                                 <button
                                   onClick={async (e) => {
                                     e.stopPropagation();
-                                    const isCapacitor = (window as any).Capacitor !== undefined;
+                                    const isNative = Capacitor.isNativePlatform();
                                     
-                                    if (isCapacitor) {
+                                    if (isNative) {
                                       try {
                                         await PipPlugin.enterPip();
                                       } catch (err) {
@@ -1900,13 +1969,15 @@ export default function App() {
       {rtc.lightboxImage && (
         <div className="lightbox" onClick={() => rtc.setLightboxImage(null)}>
           <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
-            <div style={{ position: 'absolute', top: '-2.5rem', left: 0, display: 'flex', gap: '0.75rem' }}>
+            <div style={{ position: 'absolute', top: '-2.75rem', left: 0, display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
               <button 
                 onClick={() => rtc.lightboxImage && handleDownloadImage(rtc.lightboxImage)}
                 className="btn btn-accent" 
-                style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem', height: '26px', display: 'flex', alignItems: 'center', gap: '4px', border: 'none', cursor: 'pointer' }}
+                style={{ padding: '0.35rem 0.75rem', fontSize: '0.8rem', height: '30px', display: 'flex', alignItems: 'center', gap: '6px', border: 'none', cursor: isDownloadingFile ? 'wait' : 'pointer', borderRadius: '4px' }}
+                disabled={isDownloadingFile}
               >
-                <Download size={14} /> Download Image
+                {isDownloadingFile ? <Loader size={14} className="loader-spinner" /> : <Download size={14} />}
+                {downloadSuccessMsg ? 'Downloaded!' : isDownloadingFile ? 'Downloading...' : 'Download Image'}
               </button>
             </div>
             <button className="lightbox-close" onClick={() => rtc.setLightboxImage(null)}>
