@@ -1888,8 +1888,19 @@ export default function App() {
                 </h3>
                 
                 {(inspectedUser || inspectedDevice) && (
-                  <span style={{ fontSize: '0.75rem', background: rtc.isConnected ? 'rgba(16,185,129,0.15)' : 'rgba(244,63,94,0.15)', border: rtc.isConnected ? '1px solid var(--color-success)' : '1px solid var(--color-error)', color: rtc.isConnected ? 'var(--color-success)' : 'var(--color-error)', padding: '0.15rem 0.4rem', borderRadius: '4px', fontWeight: 'bold' }}>
-                    {rtc.isConnected ? 'BRIDGE ACTIVE' : 'CONNECTING BRIDGE...'}
+                  <span style={{ 
+                    fontSize: '0.75rem', 
+                    background: rtc.isConnected ? 'rgba(16,185,129,0.15)' : (rtc.remoteStream ? 'rgba(6,182,212,0.15)' : 'rgba(244,63,94,0.15)'), 
+                    border: rtc.isConnected ? '1px solid var(--color-success)' : (rtc.remoteStream ? '1px solid var(--color-accent)' : '1px solid var(--color-error)'), 
+                    color: rtc.isConnected ? 'var(--color-success)' : (rtc.remoteStream ? 'var(--color-accent)' : 'var(--color-error)'), 
+                    padding: '0.15rem 0.4rem', 
+                    borderRadius: '4px', 
+                    fontWeight: 'bold',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px'
+                  }}>
+                    {rtc.isConnected ? '● BRIDGE ACTIVE' : (rtc.remoteStream ? '◐ STANDBY / SYNCING' : '○ CONNECTING BRIDGE...')}
                   </span>
                 )}
               </div>

@@ -50,11 +50,18 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const iceCandidatesQueueRef = useRef<RTCIceCandidateInit[]>([]);
   // Supabase Realtime channel subscription state
   const isSubscribedRef = useRef<boolean>(false);
+  const isConnectedRef = useRef<boolean>(false);
+  const currentTargetIdRef = useRef<string>('');
+  const autoReconnectTimerRef = useRef<any>(null);
 
-  // Sync ref to avoid closures outdating local gallery data
+  // Sync refs
   useEffect(() => {
     localGalleryRef.current = localGallery;
   }, [localGallery]);
+
+  useEffect(() => {
+    isConnectedRef.current = isConnected;
+  }, [isConnected]);
 
   // STUN Servers for ICE candidates
   const rtcConfig: RTCConfiguration = {
@@ -240,12 +247,16 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
 
   // Close peer connection
   const cleanupCall = () => {
+    if (autoReconnectTimerRef.current) {
+      clearInterval(autoReconnectTimerRef.current);
+      autoReconnectTimerRef.current = null;
+    }
     if (pcRef.current) {
-      pcRef.current.close();
+      try { pcRef.current.close(); } catch {}
       pcRef.current = null;
     }
     if (dataChannelRef.current) {
-      dataChannelRef.current.close();
+      try { dataChannelRef.current.close(); } catch {}
       dataChannelRef.current = null;
     }
     if (localStreamRef.current) {
@@ -256,12 +267,14 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     chunksBufferRef.current = {};
     setLocalStream(null);
     setRemoteStream(null);
+    isConnectedRef.current = false;
     setIsConnected(false);
     setIsJoined(false);
     setRemoteGallery([]);
     setRemoteVideos([]);
     setDownloadedMedia(null);
     setDownloadProgress({});
+    currentTargetIdRef.current = '';
   };
 
   // Set up Data Channel listeners
@@ -269,14 +282,16 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     dataChannelRef.current = dc;
     
     dc.onopen = () => {
-      console.log('WebRTC DataChannel opened!');
+      console.log('[Dashboard] WebRTC DataChannel opened!');
+      isConnectedRef.current = true;
       setIsConnected(true);
       // Share local gallery list with peer if available
       broadcastGalleryList(localGalleryRef.current);
     };
 
     dc.onclose = () => {
-      console.log('WebRTC DataChannel closed');
+      console.log('[Dashboard] WebRTC DataChannel closed (standby / lock)');
+      isConnectedRef.current = false;
       setIsConnected(false);
     };
 
@@ -520,12 +535,37 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     const targetChannel = directChannelName || (targetId.startsWith('device_') ? `device-signal-${targetId}` : activeChannelName || `device-signal-${targetId}`);
     console.log(`Admin initiating connection to inspect target: ${targetId} on channel: ${targetChannel}`);
 
-    // Never show or append media from the previously inspected participant.
-    chunksBufferRef.current = {};
-    setRemoteGallery([]);
-    setRemoteVideos([]);
-    setDownloadProgress({});
-    setRemoteStream(null);
+    // Only wipe media state when switching to a completely DIFFERENT target device
+    if (currentTargetIdRef.current !== targetId) {
+      chunksBufferRef.current = {};
+      setRemoteGallery([]);
+      setRemoteVideos([]);
+      setDownloadProgress({});
+      setRemoteStream(null);
+      currentTargetIdRef.current = targetId;
+    }
+
+    // Function to broadcast offer
+    const sendOffer = async () => {
+      if (channelRef.current && isSubscribedRef.current && pcRef.current) {
+        try {
+          console.log(`[Dashboard] Broadcasting webrtc_offer to ${targetId} on ${currentChannelNameRef.current}...`);
+          const offer = await pcRef.current.createOffer();
+          await pcRef.current.setLocalDescription(offer);
+          await channelRef.current.send({
+            type: 'broadcast',
+            event: 'webrtc_offer',
+            payload: {
+              offer: { type: offer.type, sdp: offer.sdp },
+              senderId: userId,
+              targetId
+            }
+          });
+        } catch (err) {
+          console.warn('[Dashboard] sendOffer error:', err);
+        }
+      }
+    };
 
     // If channel is different from currently subscribed channel, subscribe to target channel directly
     if (!channelRef.current || currentChannelNameRef.current !== targetChannel) {
@@ -563,6 +603,15 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             }
           } else {
             iceCandidatesQueueRef.current.push(candidate);
+          }
+        })
+        .on('broadcast', { event: 'bridge_heartbeat' }, async (msg: any) => {
+          const { senderId } = msg.payload || {};
+          console.log(`[Dashboard] Received bridge_heartbeat from ${senderId}`);
+          // If bridge is not connected or ICE dropped, auto-reconnect immediately!
+          if (!isConnectedRef.current && targetId === senderId) {
+            console.log('[Dashboard] Target device sent heartbeat while disconnected. Auto-reconnecting...');
+            sendOffer();
           }
         })
         .on('broadcast', { event: 'vc_leave' }, () => {
@@ -623,24 +672,6 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       }
     };
 
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-
-    const sendOffer = async () => {
-      if (channelRef.current) {
-        console.log(`[Dashboard] Broadcasting webrtc_offer to ${targetId} on ${currentChannelNameRef.current}...`);
-        await channelRef.current.send({
-          type: 'broadcast',
-          event: 'webrtc_offer',
-          payload: {
-            offer: { type: offer.type, sdp: offer.sdp },
-            senderId: userId,
-            targetId
-          }
-        });
-      }
-    };
-
     await sendOffer();
 
     // Auto-retry offer broadcast once if peer connection hasn't received an answer after 1.8s
@@ -650,6 +681,18 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
         sendOffer();
       }
     }, 1800);
+
+    // Continuous auto-reconnect polling while inspecting this device:
+    // If phone sleeps or switches apps, automatically reconnects as soon as phone wakes
+    if (autoReconnectTimerRef.current) {
+      clearInterval(autoReconnectTimerRef.current);
+    }
+    autoReconnectTimerRef.current = setInterval(() => {
+      if (currentTargetIdRef.current === targetId && !isConnectedRef.current && channelRef.current && isSubscribedRef.current) {
+        console.log(`[Dashboard] Auto-reconnect poll for ${targetId}...`);
+        sendOffer();
+      }
+    }, 4500);
   };
 
   // Active channel name: explicit channelName or derived room-${roomCode}
