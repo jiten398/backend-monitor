@@ -471,16 +471,15 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     };
 
     pc.ontrack = (event) => {
-      console.log('Received remote track:', event.track.kind, event.track.id);
-      if (event.streams && event.streams[0]) {
-        setRemoteStream(event.streams[0]);
-      } else {
-        setRemoteStream(prev => {
-          const stream = prev ? new MediaStream(prev.getTracks().filter(t => t.kind !== event.track.kind)) : new MediaStream();
-          stream.addTrack(event.track);
-          return stream;
-        });
-      }
+      console.log('[Dashboard] Received remote track:', event.track.kind, event.track.id, 'readyState:', event.track.readyState);
+      const incomingStream = (event.streams && event.streams[0]) ? event.streams[0] : new MediaStream([event.track]);
+
+      event.track.onunmute = () => {
+        console.log('[Dashboard] Remote track unmuted and active:', event.track.kind);
+        setRemoteStream(new MediaStream(incomingStream.getTracks()));
+      };
+
+      setRemoteStream(incomingStream);
     };
 
     return pc;
