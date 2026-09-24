@@ -947,7 +947,7 @@ body {
 /* Admin Dashboard Grid Layout (Desktop Default) */
 .admin-dashboard-grid {
   display: grid;
-  grid-template-columns: 320px 320px 1fr;
+  grid-template-columns: 280px 280px 280px 1fr;
   gap: 1.5rem;
   flex: 1;
   min-height: 550px;
@@ -971,6 +971,9 @@ body {
   }
 
   /* Force display: none to panels not selected on mobile */
+  .admin-dashboard-grid.show-devices .admin-panel:not(.panel-devices) {
+    display: none !important;
+  }
   .admin-dashboard-grid.show-rooms .admin-panel:not(.panel-rooms) {
     display: none !important;
   }

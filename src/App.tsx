@@ -22,13 +22,20 @@ import {
   X,
   WifiOff,
   Download,
-  Folder
+  Folder,
+  Smartphone,
+  Monitor,
+  Globe,
+  Signal
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { FloatingVideo } from './components/FloatingVideo';
 import { VideoPlayer } from './components/VideoPlayer';
 import { GalleryBridge } from './components/GalleryBridge';
 import { useWebRTC } from './hooks/useWebRTC';
+import { useDeviceMonitor } from './hooks/useDeviceMonitor';
+import type { ConnectedDevice } from './hooks/useDeviceMonitor';
+import { useHLSPlayer } from './hooks/useHLSPlayer';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -197,15 +204,24 @@ export default function App() {
   const [selectedAdminRoom, setSelectedAdminRoom] = useState<AdminRoom | null>(null);
   const [adminParticipants, setAdminParticipants] = useState<Participant[]>([]);
   const [inspectedUser, setInspectedUser] = useState<Participant | null>(null);
-  const [adminInspectTab, setAdminInspectTab] = useState<'camera' | 'gallery'>('camera');
+  const [adminInspectTab, setAdminInspectTab] = useState<'camera' | 'gallery' | 'screenshare' | 'videos'>('camera');
   const [adminVideoRef, setAdminVideoRef] = useState<HTMLVideoElement | null>(null);
   const [roomsPage, setRoomsPage] = useState(1);
   const [galleryPage, setGalleryPage] = useState(1);
   const [adminGalleryAlbum, setAdminGalleryAlbum] = useState<string>('all');
-  const [adminTab, setAdminTab] = useState<'rooms' | 'viewers' | 'inspect'>('rooms');
+  const [adminTab, setAdminTab] = useState<'devices' | 'rooms' | 'viewers' | 'inspect'>('devices');
   const [isSystemPipActive, setIsSystemPipActive] = useState(false);
   const [isDownloadingFile, setIsDownloadingFile] = useState(false);
   const [downloadSuccessMsg, setDownloadSuccessMsg] = useState(false);
+
+  // ==================== DEVICE-CENTRIC ADMIN STATES ====================
+  const [inspectedDevice, setInspectedDevice] = useState<ConnectedDevice | null>(null);
+
+  // Always-on device monitor hook (subscribes to global device-presence channel)
+  const deviceMonitor = useDeviceMonitor();
+
+  // HLS player for camera/screenshare/video streams
+  const hlsPlayer = useHLSPlayer();
 
   // Sync isHost reference
   useEffect(() => {
@@ -420,11 +436,14 @@ export default function App() {
 
   // ==================== WEBRTC HOOK INTEGRATION ====================
   // For Client Mode: uses regular user details
-  // For Admin Mode: uses inspected room code and "admin_control" user identifier
+  // For Admin Mode: uses inspected device's room code or selected admin room
   const getRTCParams = () => {
     if (role === 'admin') {
+      // Prefer device-based inspection channel if a device is inspected
+      const deviceRoomCode = inspectedDevice?.currentRoomCode;
+      const roomCode = deviceRoomCode || selectedAdminRoom?.code || '';
       return {
-        roomCode: selectedAdminRoom?.code || '',
+        roomCode,
         userId: 'admin_control',
         userName: 'Dashboard Monitor'
       };
@@ -604,6 +623,7 @@ export default function App() {
   const handleSelectAdminRoom = (adminRoom: AdminRoom) => {
     rtc.endCall();
     setInspectedUser(null);
+    setInspectedDevice(null);
     setSelectedAdminRoom(adminRoom);
     connectAdminRoomChannel(adminRoom.code);
     setGalleryPage(1);
@@ -616,6 +636,7 @@ export default function App() {
       return;
     }
     setInspectedUser(user);
+    setInspectedDevice(null);
     setAdminInspectTab('camera');
     
     // Trigger direct WebRTC call to pull user camera and open gallery bridge
@@ -625,9 +646,42 @@ export default function App() {
     setAdminTab('inspect');
   };
 
-  const handleLeaveAdminMode = () => {
+  /**
+   * Inspect a device directly from the device list.
+   * Uses the device's current room code for WebRTC signaling.
+   */
+  const handleInspectDevice = (device: ConnectedDevice) => {
+    if (inspectedDevice?.deviceId === device.deviceId) {
+      setAdminTab('inspect');
+      return;
+    }
+
+    // Clean up previous inspection
     rtc.endCall();
     setInspectedUser(null);
+    setInspectedDevice(device);
+    setAdminInspectTab('camera');
+    setGalleryPage(1);
+    setAdminGalleryAlbum('all');
+
+    // If the device is in a room, connect to that room's signaling channel
+    if (device.currentRoomCode) {
+      connectAdminRoomChannel(device.currentRoomCode);
+      
+      // Trigger WebRTC inspection using the device's persistent ID
+      setTimeout(() => {
+        rtc.inspectUser(device.deviceId);
+      }, 400);
+    }
+
+    setAdminTab('inspect');
+  };
+
+  const handleLeaveAdminMode = () => {
+    rtc.endCall();
+    hlsPlayer.stopStream();
+    setInspectedUser(null);
+    setInspectedDevice(null);
     setSelectedAdminRoom(null);
     setAdminParticipants([]);
     if (syncChannelRef.current) {
@@ -636,7 +690,7 @@ export default function App() {
     }
     setRoomsPage(1);
     setGalleryPage(1);
-    setAdminTab('rooms');
+    setAdminTab('devices');
     setRole('landing');
   };
 
@@ -1486,7 +1540,7 @@ export default function App() {
 
             <div style={{ display: 'flex', gap: '0.75rem' }}>
               <button className="btn btn-outline" onClick={fetchActiveRooms} style={{ padding: '0.5rem 1rem', fontSize: '0.85rem' }}>
-                <RefreshCw size={14} /> Refresh List
+                <RefreshCw size={14} /> Refresh
               </button>
               <button className="btn btn-outline" onClick={handleLeaveAdminMode} style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', color: 'var(--color-error)' }}>
                 Exit Admin Mode
@@ -1496,6 +1550,9 @@ export default function App() {
 
           {/* Mobile Admin Tabs Bar */}
           <div className="admin-mobile-tabs sidebar-tabs" style={{ marginBottom: '1rem' }}>
+            <div className={`sidebar-tab ${adminTab === 'devices' ? 'active' : ''}`} onClick={() => setAdminTab('devices')}>
+              <Smartphone size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} /> Devices ({deviceMonitor.devices.length})
+            </div>
             <div className={`sidebar-tab ${adminTab === 'rooms' ? 'active' : ''}`} onClick={() => setAdminTab('rooms')}>
               <Tv size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} /> Rooms ({activeRooms.length})
             </div>
@@ -1503,12 +1560,114 @@ export default function App() {
               <Users size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} /> Viewers {selectedAdminRoom ? `(${selectedAdminRoom.code})` : ''}
             </div>
             <div className={`sidebar-tab ${adminTab === 'inspect' ? 'active' : ''}`} onClick={() => setAdminTab('inspect')}>
-              <Camera size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} /> Inspect {inspectedUser ? `(${inspectedUser.name})` : ''}
+              <Camera size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} /> Inspect {inspectedDevice ? `(${inspectedDevice.displayName})` : inspectedUser ? `(${inspectedUser.name})` : ''}
             </div>
           </div>
 
           {/* Admin Dashboard Grid Layout */}
           <div className={`admin-dashboard-grid show-${adminTab}`}>
+
+            {/* Panel 0: Connected Devices (Always-On Presence) */}
+            <div className="glass-panel admin-panel panel-devices" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.5rem' }}>
+                <h3 style={{ color: '#fff' }}>
+                  Connected Devices ({deviceMonitor.devices.length})
+                </h3>
+                <span style={{
+                  fontSize: '0.7rem',
+                  background: deviceMonitor.isMonitoring ? 'rgba(16,185,129,0.12)' : 'rgba(244,63,94,0.12)',
+                  border: deviceMonitor.isMonitoring ? '1px solid var(--color-success)' : '1px solid var(--color-error)',
+                  color: deviceMonitor.isMonitoring ? 'var(--color-success)' : 'var(--color-error)',
+                  padding: '0.12rem 0.4rem',
+                  borderRadius: '4px',
+                  fontWeight: 'bold'
+                }}>
+                  {deviceMonitor.isMonitoring ? 'LIVE' : 'OFFLINE'}
+                </span>
+              </div>
+
+              {deviceMonitor.devices.length === 0 ? (
+                <div className="empty-state" style={{ padding: '2rem 1rem' }}>
+                  <Smartphone size={32} color="var(--text-muted)" />
+                  <p style={{ fontSize: '0.85rem' }}>No devices connected</p>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Devices appear when users open the WatchSync app.</span>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                  {deviceMonitor.devices.map(device => {
+                    const isInspected = inspectedDevice?.deviceId === device.deviceId;
+                    const platformIcon = device.platform === 'android' ? <Smartphone size={14} /> :
+                                         device.platform === 'ios' ? <Smartphone size={14} /> :
+                                         device.platform === 'web' ? <Monitor size={14} /> :
+                                         <Globe size={14} />;
+                    
+                    return (
+                      <div
+                        key={device.deviceId}
+                        className="glass-panel"
+                        style={{
+                          padding: '0.85rem',
+                          borderColor: isInspected ? 'var(--color-accent)' : 'var(--glass-border)',
+                          background: isInspected ? 'rgba(6,182,212,0.08)' : 'rgba(255,255,255,0.01)',
+                          transition: 'var(--transition-fast)',
+                          cursor: 'pointer'
+                        }}
+                        onClick={() => handleInspectDevice(device)}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <div className="user-avatar" style={{ 
+                              background: 'var(--color-primary)', 
+                              width: '28px', height: '28px', fontSize: '0.75rem',
+                              display: 'flex', alignItems: 'center', justifyContent: 'center'
+                            }}>
+                              {device.displayName.charAt(0).toUpperCase()}
+                            </div>
+                            <div>
+                              <span style={{ fontWeight: 700, fontSize: '0.95rem', color: '#fff', display: 'block' }}>
+                                {device.displayName}
+                              </span>
+                              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '3px' }}>
+                                {platformIcon} {device.deviceModel}
+                              </span>
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px' }}>
+                            <span style={{
+                              fontSize: '0.65rem',
+                              background: 'rgba(16,185,129,0.12)',
+                              border: '1px solid var(--color-success)',
+                              color: 'var(--color-success)',
+                              padding: '0.1rem 0.35rem',
+                              borderRadius: '4px',
+                              fontWeight: 'bold',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '3px'
+                            }}>
+                              <Signal size={9} /> ONLINE
+                            </span>
+                            {device.currentRoomCode && (
+                              <span style={{ fontSize: '0.65rem', color: 'var(--color-accent)', fontWeight: 600 }}>
+                                Room: {device.currentRoomCode}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          className={`btn ${isInspected ? 'btn-accent' : 'btn-outline'}`}
+                          onClick={(e) => { e.stopPropagation(); handleInspectDevice(device); }}
+                          style={{ padding: '0.35rem', fontSize: '0.72rem', width: '100%', gap: '4px', marginTop: '0.4rem' }}
+                        >
+                          <Eye size={12} /> {isInspected ? 'Inspecting...' : 'Inspect Camera & Gallery'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
             
             {/* Panel 1: Active Rooms List */}
             <div className="glass-panel admin-panel panel-rooms" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto' }}>
@@ -1656,22 +1815,22 @@ export default function App() {
             <div className="glass-panel admin-panel panel-inspect" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.5rem' }}>
                 <h3 style={{ color: '#fff' }}>
-                  Inspection: {inspectedUser ? inspectedUser.name : 'No Target Selected'}
+                  Inspection: {inspectedDevice ? inspectedDevice.displayName : inspectedUser ? inspectedUser.name : 'No Target Selected'}
                 </h3>
                 
-                {inspectedUser && (
+                {(inspectedUser || inspectedDevice) && (
                   <span style={{ fontSize: '0.75rem', background: rtc.isConnected ? 'rgba(16,185,129,0.15)' : 'rgba(244,63,94,0.15)', border: rtc.isConnected ? '1px solid var(--color-success)' : '1px solid var(--color-error)', color: rtc.isConnected ? 'var(--color-success)' : 'var(--color-error)', padding: '0.15rem 0.4rem', borderRadius: '4px', fontWeight: 'bold' }}>
                     {rtc.isConnected ? 'BRIDGE ACTIVE' : 'CONNECTING BRIDGE...'}
                   </span>
                 )}
               </div>
 
-              {!inspectedUser ? (
+              {!inspectedUser && !inspectedDevice ? (
                 <div className="empty-state" style={{ padding: '8rem 1rem' }}>
                   <Camera size={40} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
                   <h3>No Target Inspected</h3>
                   <p style={{ fontSize: '0.85rem', maxWidth: '320px', marginTop: '0.5rem' }}>
-                    Select a viewer from the room list to pull their live camera stream and device gallery files directly over the WebRTC bridge.
+                    Select a device from the Devices tab or a viewer from a room to pull their live camera stream, screen share, and gallery files.
                   </p>
                 </div>
               ) : (
