@@ -34,7 +34,6 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const [localGallery, setLocalGallery] = useState<GalleryFile[]>([]);
   const [remoteGallery, setRemoteGallery] = useState<GalleryFile[]>([]);
   const [remoteVideos, setRemoteVideos] = useState<GalleryFile[]>([]);
-  const [isRemoteScreensharing, setIsRemoteScreensharing] = useState(false);
   const [downloadedMedia, setDownloadedMedia] = useState<{ id: string; data: string; type: 'video' | 'image'; name: string } | null>(null);
   // File download tracking
   const [downloadProgress, setDownloadProgress] = useState<{ [fileId: string]: number }>({});
@@ -259,7 +258,6 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     setRemoteStream(null);
     setIsConnected(false);
     setIsJoined(false);
-    setIsRemoteScreensharing(false);
     setRemoteGallery([]);
     setRemoteVideos([]);
     setDownloadedMedia(null);
@@ -305,10 +303,6 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             } else {
               setRemoteGallery(msg.files || []);
             }
-            break;
-
-          case 'SCREENSHARE_STATE':
-            setIsRemoteScreensharing(!!msg.isScreensharing);
             break;
 
           case 'VIDEOS_LIST':
@@ -416,11 +410,32 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     const pc = new RTCPeerConnection(rtcConfig);
     pcRef.current = pc;
 
+    let disconnectTimer: any = null;
+
     pc.oniceconnectionstatechange = () => {
       console.log('ICE Connection state:', pc.iceConnectionState);
       if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        if (disconnectTimer) {
+          clearTimeout(disconnectTimer);
+          disconnectTimer = null;
+        }
         setIsConnected(true);
-      } else if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+      } else if (pc.iceConnectionState === 'disconnected') {
+        console.log('ICE state disconnected (transient background/lock). Retaining stream for 15s...');
+        if (!disconnectTimer) {
+          disconnectTimer = setTimeout(() => {
+            if (pc.iceConnectionState === 'disconnected') {
+              console.log('ICE state remained disconnected after 15s grace period');
+              setIsConnected(false);
+              setRemoteStream(null);
+            }
+          }, 15000);
+        }
+      } else if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+        if (disconnectTimer) {
+          clearTimeout(disconnectTimer);
+          disconnectTimer = null;
+        }
         setIsConnected(false);
         setRemoteStream(null);
       }
@@ -429,8 +444,16 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     pc.onconnectionstatechange = () => {
       console.log('PeerConnection state:', pc.connectionState);
       if (pc.connectionState === 'connected') {
+        if (disconnectTimer) {
+          clearTimeout(disconnectTimer);
+          disconnectTimer = null;
+        }
         setIsConnected(true);
-      } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        if (disconnectTimer) {
+          clearTimeout(disconnectTimer);
+          disconnectTimer = null;
+        }
         setIsConnected(false);
         setRemoteStream(null);
       }
@@ -777,7 +800,6 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     localGallery,
     remoteGallery,
     remoteVideos,
-    isRemoteScreensharing,
     downloadedMedia,
     setDownloadedMedia,
     downloadProgress,

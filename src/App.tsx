@@ -204,7 +204,7 @@ export default function App() {
   const [selectedAdminRoom, setSelectedAdminRoom] = useState<AdminRoom | null>(null);
   const [adminParticipants, setAdminParticipants] = useState<Participant[]>([]);
   const [inspectedUser, setInspectedUser] = useState<Participant | null>(null);
-  const [adminInspectTab, setAdminInspectTab] = useState<'camera' | 'gallery' | 'screenshare' | 'videos'>('camera');
+  const [adminInspectTab, setAdminInspectTab] = useState<'camera' | 'gallery' | 'videos'>('camera');
   const [adminVideoRef, setAdminVideoRef] = useState<HTMLVideoElement | null>(null);
   const [roomsPage, setRoomsPage] = useState(1);
   const [galleryPage, setGalleryPage] = useState(1);
@@ -219,11 +219,9 @@ export default function App() {
 
   // Inspector streaming modes and URLs
   const [cameraStreamType, setCameraStreamType] = useState<'webrtc' | 'hls'>('webrtc');
-  const [screenshareHlsUrl, setScreenshareHlsUrl] = useState<string>('');
   const [cameraHlsUrl, setCameraHlsUrl] = useState<string>('');
   const [videoGalleryPage, setVideoGalleryPage] = useState(1);
   const [adminVideoAlbum, setAdminVideoAlbum] = useState<string>('all');
-  const [screenshareVideoRef, setScreenshareVideoRef] = useState<HTMLVideoElement | null>(null);
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
 
   // Always-on device monitor hook (subscribes to global device-presence channel)
@@ -513,13 +511,7 @@ export default function App() {
     }
   }, [adminVideoRef, rtc.remoteStream]);
 
-  // Connect video element for screenshare stream
-  useEffect(() => {
-    if (screenshareVideoRef && adminInspectTab === 'screenshare' && rtc.remoteStream) {
-      screenshareVideoRef.srcObject = rtc.remoteStream;
-      screenshareVideoRef.play().catch(err => console.warn('Screenshare video play error:', err));
-    }
-  }, [screenshareVideoRef, adminInspectTab, rtc.remoteStream]);
+
 
   // Auto-preview video when full video payload finishes downloading
   useEffect(() => {
@@ -1912,7 +1904,7 @@ export default function App() {
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', flex: 1 }}>
-                  {/* Inspection view tabs: Camera, Screenshare, Photos, Videos */}
+                  {/* Inspection view tabs: Camera, Photos, Videos */}
                   <div className="sidebar-tabs" style={{ maxWidth: '100%', display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
                     <div 
                       className={`sidebar-tab ${adminInspectTab === 'camera' ? 'active' : ''}`}
@@ -1920,13 +1912,6 @@ export default function App() {
                     >
                       <Camera size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} />
                       Live Camera
-                    </div>
-                    <div 
-                      className={`sidebar-tab ${adminInspectTab === 'screenshare' ? 'active' : ''}`}
-                      onClick={() => setAdminInspectTab('screenshare')}
-                    >
-                      <Monitor size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} />
-                      Screenshare
                     </div>
                     <div 
                       className={`sidebar-tab ${adminInspectTab === 'gallery' ? 'active' : ''}`}
@@ -2121,108 +2106,7 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* SCREENSHARE INSPECTOR TAB */}
-                    {adminInspectTab === 'screenshare' && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', flex: 1 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <span className={`stream-mode-badge ${rtc.isRemoteScreensharing ? 'webrtc' : hlsPlayer.isPlaying ? 'hls' : 'webrtc'}`}>
-                              {rtc.isRemoteScreensharing ? 'LIVE WEBRTC SCREEN BROADCAST' : hlsPlayer.isPlaying ? 'LIVE HLS FEED' : 'READY TO STREAM'}
-                            </span>
-                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                              Device: {inspectedDevice?.deviceModel || 'Mobile Device'}
-                            </span>
-                          </div>
 
-                          <div style={{ display: 'flex', gap: '0.35rem' }}>
-                            <button
-                              className="btn btn-primary"
-                              onClick={() => {
-                                rtc.sendDeviceCommand({ action: 'start_screenshare' });
-                                alert('Screen broadcast prompt sent to target phone.');
-                              }}
-                              style={{ padding: '0.2rem 0.6rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-                            >
-                              <Tv size={11} /> Request Screenshare
-                            </button>
-
-                            {rtc.isRemoteScreensharing && (
-                              <button
-                                className="btn btn-outline"
-                                onClick={() => {
-                                  rtc.sendDeviceCommand({ action: 'stop_screenshare' });
-                                }}
-                                style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-                              >
-                                <Camera size={11} /> Switch to Camera
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                          <input
-                            type="text"
-                            className="input-field"
-                            placeholder={`HLS Stream URL (optional): https://.../screen.m3u8`}
-                            value={screenshareHlsUrl}
-                            onChange={(e) => setScreenshareHlsUrl(e.target.value)}
-                            style={{ flex: 1, fontSize: '0.75rem', padding: '0.3rem 0.6rem' }}
-                          />
-                          <button
-                            className="btn btn-accent"
-                            onClick={() => {
-                              const url = screenshareHlsUrl || `https://live.watchsync.app/streams/${inspectedDevice?.deviceId || inspectedUser?.id || 'device'}/screen.m3u8`;
-                              if (screenshareVideoRef) {
-                                hlsPlayer.playStream(screenshareVideoRef, {
-                                  type: 'screenshare',
-                                  deviceId: inspectedDevice?.deviceId || inspectedUser?.id || '',
-                                  url,
-                                  label: 'Screenshare Stream'
-                                });
-                              }
-                            }}
-                            style={{ padding: '0.3rem 0.65rem', fontSize: '0.75rem', whiteSpace: 'nowrap' }}
-                          >
-                            Play HLS
-                          </button>
-                          {hlsPlayer.isPlaying && (
-                            <button
-                              className="btn btn-outline"
-                              onClick={hlsPlayer.stopStream}
-                              style={{ padding: '0.3rem 0.65rem', fontSize: '0.75rem' }}
-                            >
-                              Stop HLS
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="screenshare-viewport">
-                          <video
-                            ref={(node) => {
-                              setScreenshareVideoRef(node);
-                              if (node && !hlsPlayer.isPlaying && rtc.remoteStream) {
-                                node.srcObject = rtc.remoteStream;
-                                node.play().catch(e => console.warn('Screenshare play error:', e));
-                              }
-                            }}
-                            autoPlay
-                            playsInline
-                            controls
-                            style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                          />
-                          {!hlsPlayer.isPlaying && !rtc.isRemoteScreensharing && !rtc.remoteStream && (
-                            <div className="empty-state" style={{ position: 'absolute', pointerEvents: 'none' }}>
-                              <Monitor size={36} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
-                              <p style={{ fontSize: '0.85rem' }}>Live Screen Share Viewport</p>
-                              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                Click "Request Screenshare" to start live phone screen broadcast.
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
 
                     {/* GALLERY BRIDGE INSPECTOR TAB */}
                     {adminInspectTab === 'gallery' && (
