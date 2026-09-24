@@ -18,10 +18,11 @@ interface WebRTCHookParams {
   roomCode: string;
   userId: string;
   userName: string;
+  channelName?: string;
   onRemoteGalleryUpdate?: (files: GalleryFile[]) => void;
 }
 
-export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
+export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHookParams) {
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [isJoined, setIsJoined] = useState(false);
@@ -32,6 +33,7 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
   // Gallery states
   const [localGallery, setLocalGallery] = useState<GalleryFile[]>([]);
   const [remoteGallery, setRemoteGallery] = useState<GalleryFile[]>([]);
+  const [remoteVideos, setRemoteVideos] = useState<GalleryFile[]>([]);
   // File download tracking
   const [downloadProgress, setDownloadProgress] = useState<{ [fileId: string]: number }>({});
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -204,6 +206,35 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     }
   };
 
+  // Request video gallery list from peer on demand
+  const requestRemoteVideos = () => {
+    if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
+      dataChannelRef.current.send(JSON.stringify({
+        type: 'GET_VIDEOS'
+      }));
+    }
+  };
+
+  // Send control command to device (e.g. flip camera, screenshare request)
+  const sendDeviceCommand = (command: { action: string; [key: string]: any }) => {
+    if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
+      dataChannelRef.current.send(JSON.stringify({
+        type: 'DEVICE_COMMAND',
+        ...command
+      }));
+    }
+    if (channelRef.current) {
+      channelRef.current.send({
+        type: 'broadcast',
+        event: 'device_command',
+        payload: {
+          senderId: userId,
+          ...command
+        }
+      });
+    }
+  };
+
 
 
   // Close peer connection
@@ -227,6 +258,7 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     setIsConnected(false);
     setIsJoined(false);
     setRemoteGallery([]);
+    setRemoteVideos([]);
     setDownloadProgress({});
   };
 
@@ -268,6 +300,18 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
               });
             } else {
               setRemoteGallery(msg.files || []);
+            }
+            break;
+
+          case 'VIDEOS_LIST':
+            if (msg.isAppend) {
+              setRemoteVideos(prev => {
+                const existingIds = new Set(prev.map(f => f.id));
+                const newItems = (msg.files || []).filter((f: GalleryFile) => !existingIds.has(f.id));
+                return [...prev, ...newItems];
+              });
+            } else {
+              setRemoteVideos(msg.files || []);
             }
             break;
 
@@ -461,6 +505,7 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     // Never show or append media from the previously inspected participant.
     chunksBufferRef.current = {};
     setRemoteGallery([]);
+    setRemoteVideos([]);
     setDownloadProgress({});
     setRemoteStream(null);
     
@@ -518,12 +563,15 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     });
   };
 
+  // Active channel name: explicit channelName or derived room-${roomCode}
+  const activeChannelName = channelName || (roomCode ? `room-${roomCode}` : '');
+
   // Set up signaling channel
   useEffect(() => {
-    if (!roomCode) return;
+    if (!activeChannelName) return;
 
     isSubscribedRef.current = false;
-    channelRef.current = supabase.channel(`room-${roomCode}`, {
+    channelRef.current = supabase.channel(activeChannelName, {
       config: {
         broadcast: { self: false }
       }
@@ -648,7 +696,7 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
       })
       .subscribe((status: string) => {
         if (status === 'SUBSCRIBED') {
-          console.log('Signaling channel active for room code:', roomCode);
+          console.log('Signaling channel active for channel:', activeChannelName);
           isSubscribedRef.current = true;
         } else {
           isSubscribedRef.current = false;
@@ -657,17 +705,13 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
 
     return () => {
       isSubscribedRef.current = false;
-      if (isJoined) {
-        channelRef.current?.send({
-          type: 'broadcast',
-          event: 'vc_leave',
-          payload: { senderId: userId }
-        });
-      }
       cleanupCall();
-      supabase.removeChannel(channelRef.current);
+      if (channelRef.current) {
+        supabase.removeChannel(channelRef.current);
+        channelRef.current = null;
+      }
     };
-  }, [roomCode, userId, isJoined]);
+  }, [activeChannelName, userId]);
 
   // Handle manual leave
   const endCall = () => {
@@ -712,6 +756,7 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     micEnabled,
     localGallery,
     remoteGallery,
+    remoteVideos,
     downloadProgress,
     lightboxImage,
     setLightboxImage,
@@ -723,6 +768,8 @@ export function useWebRTC({ roomCode, userId, userName }: WebRTCHookParams) {
     removeLocalFile,
     requestRemoteFile,
     requestRemoteGallery,
+    requestRemoteVideos,
+    sendDeviceCommand,
     inspectUser
   };
 }

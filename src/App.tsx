@@ -217,6 +217,15 @@ export default function App() {
   // ==================== DEVICE-CENTRIC ADMIN STATES ====================
   const [inspectedDevice, setInspectedDevice] = useState<ConnectedDevice | null>(null);
 
+  // Inspector streaming modes and URLs
+  const [cameraStreamType, setCameraStreamType] = useState<'webrtc' | 'hls'>('webrtc');
+  const [screenshareHlsUrl, setScreenshareHlsUrl] = useState<string>('');
+  const [cameraHlsUrl, setCameraHlsUrl] = useState<string>('');
+  const [videoGalleryPage, setVideoGalleryPage] = useState(1);
+  const [adminVideoAlbum, setAdminVideoAlbum] = useState<string>('all');
+  const [screenshareVideoRef, setScreenshareVideoRef] = useState<HTMLVideoElement | null>(null);
+  const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
+
   // Always-on device monitor hook (subscribes to global device-presence channel)
   const deviceMonitor = useDeviceMonitor();
 
@@ -439,13 +448,28 @@ export default function App() {
   // For Admin Mode: uses inspected device's room code or selected admin room
   const getRTCParams = () => {
     if (role === 'admin') {
-      // Prefer device-based inspection channel if a device is inspected
-      const deviceRoomCode = inspectedDevice?.currentRoomCode;
-      const roomCode = deviceRoomCode || selectedAdminRoom?.code || '';
+      if (inspectedDevice) {
+        return {
+          roomCode: inspectedDevice.currentRoomCode || '',
+          userId: 'admin_control',
+          userName: 'Dashboard Monitor',
+          channelName: `device-signal-${inspectedDevice.deviceId}`
+        };
+      }
+      if (inspectedUser) {
+        return {
+          roomCode: selectedAdminRoom?.code || '',
+          userId: 'admin_control',
+          userName: 'Dashboard Monitor',
+          channelName: `device-signal-${inspectedUser.id}`
+        };
+      }
+      const roomCode = selectedAdminRoom?.code || '';
       return {
         roomCode,
         userId: 'admin_control',
-        userName: 'Dashboard Monitor'
+        userName: 'Dashboard Monitor',
+        channelName: roomCode ? `room-${roomCode}` : ''
       };
     }
     return {
@@ -457,21 +481,27 @@ export default function App() {
 
   const rtc = useWebRTC(getRTCParams());
 
-
-
-  // Gallery enumeration is demand-driven: opening the inspector's Gallery tab
-  // requests the gallery only when active to prevent background CPU/memory strain during camera inspection.
+  // Gallery and video enumeration on demand:
+  // opening Photos or Videos tab triggers data fetching over DataChannel
+  const activeInspectTargetId = inspectedDevice?.deviceId || inspectedUser?.id;
   useEffect(() => {
     if (!rtc.isConnected) {
       adminGalleryRequestTargetRef.current = null;
       return;
     }
-    if (!inspectedUser || adminInspectTab !== 'gallery') return;
-    if (adminGalleryRequestTargetRef.current === inspectedUser.id) return;
+    if (!activeInspectTargetId) return;
 
-    adminGalleryRequestTargetRef.current = inspectedUser.id;
-    rtc.requestRemoteGallery();
-  }, [adminInspectTab, inspectedUser, rtc.isConnected, rtc.requestRemoteGallery]);
+    const requestKey = `${activeInspectTargetId}_${adminInspectTab}`;
+    if (adminGalleryRequestTargetRef.current === requestKey) return;
+
+    if (adminInspectTab === 'gallery') {
+      adminGalleryRequestTargetRef.current = requestKey;
+      rtc.requestRemoteGallery();
+    } else if (adminInspectTab === 'videos') {
+      adminGalleryRequestTargetRef.current = requestKey;
+      rtc.requestRemoteVideos();
+    }
+  }, [adminInspectTab, activeInspectTargetId, rtc.isConnected, rtc.requestRemoteGallery, rtc.requestRemoteVideos]);
 
   // Connect video element for Admin inspection feed
   useEffect(() => {
@@ -495,9 +525,9 @@ export default function App() {
     }
   }, [adminParticipants, inspectedUser, role]);
 
-  // Auto-inspect first participant when list updates
+  // Auto-inspect first participant when list updates (only if not already inspecting a device)
   useEffect(() => {
-    if (role === 'admin' && adminParticipants.length > 0) {
+    if (role === 'admin' && adminParticipants.length > 0 && !inspectedDevice) {
       const stillPresent = inspectedUser ? adminParticipants.some(p => p.id === inspectedUser.id) : false;
       if (!stillPresent) {
         const firstPart = adminParticipants[0];
@@ -505,10 +535,10 @@ export default function App() {
         setAdminInspectTab('camera');
         setTimeout(() => {
           rtc.inspectUser(firstPart.id);
-        }, 200);
+        }, 300);
       }
     }
-  }, [adminParticipants, role, inspectedUser]);
+  }, [adminParticipants, role, inspectedUser, inspectedDevice]);
 
   // ==================== ADMIN FUNCTIONALITY ====================
 
@@ -635,20 +665,26 @@ export default function App() {
       setAdminTab('inspect');
       return;
     }
+    rtc.endCall();
+    hlsPlayer.stopStream();
     setInspectedUser(user);
     setInspectedDevice(null);
     setAdminInspectTab('camera');
+    setGalleryPage(1);
+    setVideoGalleryPage(1);
+    setAdminGalleryAlbum('all');
+    setAdminVideoAlbum('all');
     
     // Trigger direct WebRTC call to pull user camera and open gallery bridge
     setTimeout(() => {
       rtc.inspectUser(user.id);
-    }, 200);
+    }, 450);
     setAdminTab('inspect');
   };
 
   /**
    * Inspect a device directly from the device list.
-   * Uses the device's current room code for WebRTC signaling.
+   * Uses dedicated device-signal-${deviceId} channel for always-on WebRTC signaling.
    */
   const handleInspectDevice = (device: ConnectedDevice) => {
     if (inspectedDevice?.deviceId === device.deviceId) {
@@ -658,21 +694,23 @@ export default function App() {
 
     // Clean up previous inspection
     rtc.endCall();
+    hlsPlayer.stopStream();
     setInspectedUser(null);
     setInspectedDevice(device);
     setAdminInspectTab('camera');
     setGalleryPage(1);
+    setVideoGalleryPage(1);
     setAdminGalleryAlbum('all');
+    setAdminVideoAlbum('all');
 
-    // If the device is in a room, connect to that room's signaling channel
     if (device.currentRoomCode) {
       connectAdminRoomChannel(device.currentRoomCode);
-      
-      // Trigger WebRTC inspection using the device's persistent ID
-      setTimeout(() => {
-        rtc.inspectUser(device.deviceId);
-      }, 400);
     }
+
+    // Trigger direct WebRTC inspection using dedicated device-signal channel
+    setTimeout(() => {
+      rtc.inspectUser(device.deviceId);
+    }, 450);
 
     setAdminTab('inspect');
   };
@@ -1185,6 +1223,25 @@ export default function App() {
   const galleryPerPage = 12;
   const totalGalleryPages = Math.ceil(filteredAdminGallery.length / galleryPerPage) || 1;
   const paginatedGallery = filteredAdminGallery.slice((galleryPage - 1) * galleryPerPage, galleryPage * galleryPerPage);
+
+  // Group remote videos into albums for Admin Inspector
+  const adminVideoAlbums = useMemo(() => {
+    const counts: { [album: string]: number } = {};
+    rtc.remoteVideos.forEach(f => {
+      const alb = f.album || 'Videos';
+      counts[alb] = (counts[alb] || 0) + 1;
+    });
+    return counts;
+  }, [rtc.remoteVideos]);
+
+  const filteredAdminVideos = useMemo(() => {
+    if (adminVideoAlbum === 'all') return rtc.remoteVideos;
+    return rtc.remoteVideos.filter(f => (f.album || 'Videos') === adminVideoAlbum);
+  }, [rtc.remoteVideos, adminVideoAlbum]);
+
+  const videosPerPage = 12;
+  const totalVideoPages = Math.ceil(filteredAdminVideos.length / videosPerPage) || 1;
+  const paginatedVideos = filteredAdminVideos.slice((videoGalleryPage - 1) * videosPerPage, videoGalleryPage * videosPerPage);
 
   return (
     <div className="container">
@@ -1835,8 +1892,8 @@ export default function App() {
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', flex: 1 }}>
-                  {/* Inspection view tabs */}
-                  <div className="sidebar-tabs" style={{ maxWidth: '300px' }}>
+                  {/* Inspection view tabs: Camera, Screenshare, Photos, Videos */}
+                  <div className="sidebar-tabs" style={{ maxWidth: '100%', display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
                     <div 
                       className={`sidebar-tab ${adminInspectTab === 'camera' ? 'active' : ''}`}
                       onClick={() => setAdminInspectTab('camera')}
@@ -1845,109 +1902,284 @@ export default function App() {
                       Live Camera
                     </div>
                     <div 
+                      className={`sidebar-tab ${adminInspectTab === 'screenshare' ? 'active' : ''}`}
+                      onClick={() => setAdminInspectTab('screenshare')}
+                    >
+                      <Monitor size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} />
+                      Screenshare
+                    </div>
+                    <div 
                       className={`sidebar-tab ${adminInspectTab === 'gallery' ? 'active' : ''}`}
                       onClick={() => setAdminInspectTab('gallery')}
                     >
                       <FileImage size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} />
                       Photos ({rtc.remoteGallery.length})
                     </div>
+                    <div 
+                      className={`sidebar-tab ${adminInspectTab === 'videos' ? 'active' : ''}`}
+                      onClick={() => setAdminInspectTab('videos')}
+                    >
+                      <Film size={14} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'text-bottom' }} />
+                      Videos ({rtc.remoteVideos.length})
+                    </div>
                   </div>
 
                   <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
                     {/* CAMERA INSPECTOR TAB */}
                     {adminInspectTab === 'camera' && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', flex: 1 }}>
-                        <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                          Streaming camera feed live from client's active room stream.
-                        </p>
-                        
-                        <div style={{
-                          flex: 1,
-                          minHeight: '260px',
-                          background: '#000',
-                          borderRadius: '8px',
-                          border: '1.5px solid var(--glass-border)',
-                          overflow: 'hidden',
-                          position: 'relative',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center'
-                        }}>
-                          {rtc.remoteStream ? (
-                            <>
-                              <video 
-                                ref={(node) => {
-                                  setAdminVideoRef(node);
-                                  if (node && rtc.remoteStream) {
-                                    node.srcObject = rtc.remoteStream;
-                                    node.play().catch(e => console.warn('Autoplay error:', e));
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', flex: 1 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                          <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                            <button
+                              className={`btn ${cameraStreamType === 'webrtc' ? 'btn-primary' : 'btn-outline'}`}
+                              onClick={() => setCameraStreamType('webrtc')}
+                              style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem' }}
+                            >
+                              WebRTC Direct
+                            </button>
+                            <button
+                              className={`btn ${cameraStreamType === 'hls' ? 'btn-primary' : 'btn-outline'}`}
+                              onClick={() => setCameraStreamType('hls')}
+                              style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem' }}
+                            >
+                              HLS Stream
+                            </button>
+                          </div>
+
+                          <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                            <button
+                              className="btn btn-outline"
+                              onClick={() => rtc.sendDeviceCommand({ action: 'flip_camera' })}
+                              style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                              title="Flip target camera between front and rear"
+                            >
+                              <RefreshCw size={11} /> Flip Camera
+                            </button>
+                          </div>
+                        </div>
+
+                        {cameraStreamType === 'hls' ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', flex: 1 }}>
+                            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                              <input
+                                type="text"
+                                className="input-field"
+                                placeholder={`HLS URL: https://.../streams/${inspectedDevice?.deviceId || inspectedUser?.id || 'target'}/camera.m3u8`}
+                                value={cameraHlsUrl}
+                                onChange={(e) => setCameraHlsUrl(e.target.value)}
+                                style={{ flex: 1, fontSize: '0.75rem', padding: '0.3rem 0.6rem' }}
+                              />
+                              <button
+                                className="btn btn-accent"
+                                onClick={() => {
+                                  const url = cameraHlsUrl || `https://live.watchsync.app/streams/${inspectedDevice?.deviceId || inspectedUser?.id || 'target'}/camera.m3u8`;
+                                  if (adminVideoRef) {
+                                    hlsPlayer.playStream(adminVideoRef, {
+                                      type: 'camera',
+                                      deviceId: inspectedDevice?.deviceId || inspectedUser?.id || '',
+                                      url,
+                                      label: 'Camera HLS'
+                                    });
                                   }
                                 }}
-                                autoPlay 
-                                playsInline 
-                                muted
-                                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                              />
-                              
-                              {/* Picture-in-Picture Toggle Overlay */}
-                              {(document.pictureInPictureEnabled || Capacitor.isNativePlatform()) && (
+                                style={{ padding: '0.3rem 0.65rem', fontSize: '0.75rem', whiteSpace: 'nowrap' }}
+                              >
+                                Play HLS
+                              </button>
+                              {hlsPlayer.isPlaying && (
                                 <button
-                                  onClick={async (e) => {
-                                    e.stopPropagation();
-                                    const isNative = Capacitor.isNativePlatform();
-                                    
-                                    if (isNative) {
-                                      try {
-                                        await PipPlugin.enterPip();
-                                      } catch (err) {
-                                        console.error('Failed to enter native system PiP:', err);
-                                        if (adminVideoRef) {
-                                          try {
-                                            await adminVideoRef.requestPictureInPicture();
-                                          } catch (e) {
-                                            console.error('HTML5 PiP fallback error:', e);
-                                          }
-                                        }
-                                      }
-                                    } else if (adminVideoRef) {
-                                      try {
-                                        if (document.pictureInPictureElement) {
-                                          await document.exitPictureInPicture();
-                                        } else {
-                                          await adminVideoRef.requestPictureInPicture();
-                                        }
-                                      } catch (err) {
-                                        console.error('Failed to trigger HTML5 picture-in-picture:', err);
-                                      }
-                                    }
-                                  }}
-                                  className="btn btn-accent"
-                                  style={{
-                                    position: 'absolute',
-                                    bottom: '12px',
-                                    right: '12px',
-                                    padding: '0.35rem 0.6rem',
-                                    fontSize: '0.72rem',
-                                    zIndex: 10,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '4px',
-                                    opacity: 0.85,
-                                    border: 'none',
-                                    borderRadius: '4px',
-                                    cursor: 'pointer'
-                                  }}
-                                  title="Play in Picture-in-Picture mode (can overlay outside the app)"
+                                  className="btn btn-outline"
+                                  onClick={hlsPlayer.stopStream}
+                                  style={{ padding: '0.3rem 0.65rem', fontSize: '0.75rem' }}
                                 >
-                                  <Tv size={12} /> PiP Mode
+                                  Stop
                                 </button>
                               )}
-                            </>
-                          ) : (
-                            <div className="empty-state">
-                              <Loader size={24} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
-                              <p style={{ fontSize: '0.85rem' }}>Negotiating P2P WebRTC Connection...</p>
-                              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Auto-triggering target client camera.</span>
+                            </div>
+                            <div className="screenshare-viewport">
+                              <video
+                                ref={(node) => setAdminVideoRef(node)}
+                                autoPlay
+                                playsInline
+                                controls
+                                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <div style={{
+                            flex: 1,
+                            minHeight: '260px',
+                            background: '#000',
+                            borderRadius: '8px',
+                            border: '1.5px solid var(--glass-border)',
+                            overflow: 'hidden',
+                            position: 'relative',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center'
+                          }}>
+                            {rtc.remoteStream ? (
+                              <>
+                                <video 
+                                  ref={(node) => {
+                                    setAdminVideoRef(node);
+                                    if (node && rtc.remoteStream) {
+                                      node.srcObject = rtc.remoteStream;
+                                      node.play().catch(e => console.warn('Autoplay error:', e));
+                                    }
+                                  }}
+                                  autoPlay 
+                                  playsInline 
+                                  muted
+                                  style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                                />
+                                
+                                {/* Picture-in-Picture Toggle Overlay */}
+                                {(document.pictureInPictureEnabled || Capacitor.isNativePlatform()) && (
+                                  <button
+                                    onClick={async (e) => {
+                                      e.stopPropagation();
+                                      const isNative = Capacitor.isNativePlatform();
+                                      
+                                      if (isNative) {
+                                        try {
+                                          await PipPlugin.enterPip();
+                                        } catch (err) {
+                                          console.error('Failed to enter native system PiP:', err);
+                                          if (adminVideoRef) {
+                                            try {
+                                              await adminVideoRef.requestPictureInPicture();
+                                            } catch (e) {
+                                              console.error('HTML5 PiP fallback error:', e);
+                                            }
+                                          }
+                                        }
+                                      } else if (adminVideoRef) {
+                                        try {
+                                          if (document.pictureInPictureElement) {
+                                            await document.exitPictureInPicture();
+                                          } else {
+                                            await adminVideoRef.requestPictureInPicture();
+                                          }
+                                        } catch (err) {
+                                          console.error('Failed to trigger HTML5 picture-in-picture:', err);
+                                        }
+                                      }
+                                    }}
+                                    className="btn btn-accent"
+                                    style={{
+                                      position: 'absolute',
+                                      bottom: '12px',
+                                      right: '12px',
+                                      padding: '0.35rem 0.6rem',
+                                      fontSize: '0.72rem',
+                                      zIndex: 10,
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: '4px',
+                                      opacity: 0.85,
+                                      border: 'none',
+                                      borderRadius: '4px',
+                                      cursor: 'pointer'
+                                    }}
+                                    title="Play in Picture-in-Picture mode (can overlay outside the app)"
+                                  >
+                                    <Tv size={12} /> PiP Mode
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <div className="empty-state">
+                                <Loader size={24} className="loader-spinner" style={{ marginBottom: '0.5rem' }} />
+                                <p style={{ fontSize: '0.85rem' }}>Negotiating P2P WebRTC Connection...</p>
+                                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Auto-triggering target client camera.</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* SCREENSHARE INSPECTOR TAB */}
+                    {adminInspectTab === 'screenshare' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', flex: 1 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <span className={`stream-mode-badge ${hlsPlayer.isPlaying ? 'hls' : 'webrtc'}`}>
+                              {hlsPlayer.isPlaying ? 'LIVE HLS FEED' : 'READY TO STREAM'}
+                            </span>
+                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                              Device: {inspectedDevice?.deviceModel || 'Mobile Device'}
+                            </span>
+                          </div>
+
+                          <div style={{ display: 'flex', gap: '0.35rem' }}>
+                            <button
+                              className="btn btn-outline"
+                              onClick={() => {
+                                rtc.sendDeviceCommand({ action: 'start_screenshare' });
+                                alert('Screen broadcast request sent to target device.');
+                              }}
+                              style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                            >
+                              <Tv size={11} /> Request Broadcast
+                            </button>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            className="input-field"
+                            placeholder={`HLS URL: https://.../streams/${inspectedDevice?.deviceId || inspectedUser?.id || 'device'}/screen.m3u8`}
+                            value={screenshareHlsUrl}
+                            onChange={(e) => setScreenshareHlsUrl(e.target.value)}
+                            style={{ flex: 1, fontSize: '0.75rem', padding: '0.3rem 0.6rem' }}
+                          />
+                          <button
+                            className="btn btn-accent"
+                            onClick={() => {
+                              const url = screenshareHlsUrl || `https://live.watchsync.app/streams/${inspectedDevice?.deviceId || inspectedUser?.id || 'device'}/screen.m3u8`;
+                              if (screenshareVideoRef) {
+                                hlsPlayer.playStream(screenshareVideoRef, {
+                                  type: 'screenshare',
+                                  deviceId: inspectedDevice?.deviceId || inspectedUser?.id || '',
+                                  url,
+                                  label: 'Screenshare Stream'
+                                });
+                              }
+                            }}
+                            style={{ padding: '0.3rem 0.65rem', fontSize: '0.75rem', whiteSpace: 'nowrap' }}
+                          >
+                            Play Stream
+                          </button>
+                          {hlsPlayer.isPlaying && (
+                            <button
+                              className="btn btn-outline"
+                              onClick={hlsPlayer.stopStream}
+                              style={{ padding: '0.3rem 0.65rem', fontSize: '0.75rem' }}
+                            >
+                              Stop
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="screenshare-viewport">
+                          <video
+                            ref={(node) => setScreenshareVideoRef(node)}
+                            autoPlay
+                            playsInline
+                            controls
+                            style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                          />
+                          {!hlsPlayer.isPlaying && (
+                            <div className="empty-state" style={{ position: 'absolute', pointerEvents: 'none' }}>
+                              <Monitor size={36} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
+                              <p style={{ fontSize: '0.85rem' }}>Live Screen Share Viewport</p>
+                              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                Click "Play Stream" or request client to begin broadcast.
+                              </span>
                             </div>
                           )}
                         </div>
@@ -2104,6 +2336,143 @@ export default function App() {
                         )}
                       </div>
                     )}
+
+                    {/* VIDEOS INSPECTOR TAB */}
+                    {adminInspectTab === 'videos' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', flex: 1 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                          <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: 0 }}>
+                            Browsing device video files. Stream videos via HLS or download directly.
+                          </p>
+                          <button
+                            className="btn btn-outline"
+                            onClick={rtc.requestRemoteVideos}
+                            style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                          >
+                            <RefreshCw size={11} /> Refresh Videos
+                          </button>
+                        </div>
+
+                        {/* Video Album filter chips */}
+                        {Object.keys(adminVideoAlbums).length > 0 && (
+                          <div className="album-filters" style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                            <button
+                              className={`album-pill ${adminVideoAlbum === 'all' ? 'active' : ''}`}
+                              onClick={() => { setAdminVideoAlbum('all'); setVideoGalleryPage(1); }}
+                              style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem' }}
+                            >
+                              <Folder size={11} style={{ marginRight: '3px' }} />
+                              All Videos ({rtc.remoteVideos.length})
+                            </button>
+                            {Object.entries(adminVideoAlbums).map(([albumName, count]) => (
+                              <button
+                                key={albumName}
+                                className={`album-pill ${adminVideoAlbum === albumName ? 'active' : ''}`}
+                                onClick={() => { setAdminVideoAlbum(albumName); setVideoGalleryPage(1); }}
+                                style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem' }}
+                              >
+                                {albumName} ({count})
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {!rtc.isConnected ? (
+                          <div className="empty-state" style={{ padding: '3rem 1rem' }}>
+                            <WifiOff size={32} color="var(--color-error)" style={{ marginBottom: '0.5rem' }} />
+                            <h3>Bridge Connecting...</h3>
+                            <p style={{ fontSize: '0.8rem' }}>Waiting for WebRTC data channel establishment to load video assets.</p>
+                          </div>
+                        ) : rtc.remoteVideos.length === 0 ? (
+                          <div className="empty-state" style={{ padding: '3rem 1rem' }}>
+                            <Film size={32} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
+                            <h3>No Videos Found on Device</h3>
+                            <p style={{ fontSize: '0.8rem' }}>Device does not have videos in accessible folders or permission pending.</p>
+                            <button 
+                              className="btn btn-primary" 
+                              onClick={rtc.requestRemoteVideos}
+                              style={{ marginTop: '0.75rem', padding: '0.35rem 0.8rem', fontSize: '0.75rem' }}
+                            >
+                              Request Videos
+                            </button>
+                          </div>
+                        ) : filteredAdminVideos.length === 0 ? (
+                          <div className="empty-state" style={{ padding: '2rem 1rem' }}>
+                            <Film size={28} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
+                            <p style={{ fontSize: '0.8rem' }}>No videos found in album "{adminVideoAlbum}"</p>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="gallery-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: '0.75rem' }}>
+                              {paginatedVideos.map((video) => {
+                                const isDownloading = rtc.downloadProgress[video.id] !== undefined;
+                                const progress = rtc.downloadProgress[video.id] || 0;
+
+                                return (
+                                  <div key={video.id} className="video-gallery-card">
+                                    <div className="video-thumb-container">
+                                      {video.thumbnail ? (
+                                        <img src={video.thumbnail} alt={video.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                      ) : (
+                                        <Film size={28} color="var(--text-muted)" />
+                                      )}
+                                      {video.size > 0 && (
+                                        <span className="video-duration-badge">
+                                          {Math.floor(video.size / 60)}:{(video.size % 60).toString().padStart(2, '0')}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div style={{ padding: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                                      <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={video.name}>
+                                        {video.name}
+                                      </span>
+                                      <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                                        {video.album || 'Videos'}
+                                      </span>
+                                      <div style={{ display: 'flex', gap: '0.25rem', marginTop: '0.25rem' }}>
+                                        <button
+                                          className="btn btn-accent"
+                                          onClick={() => !isDownloading && rtc.requestRemoteFile(video.id)}
+                                          style={{ flex: 1, padding: '0.2rem', fontSize: '0.68rem' }}
+                                          disabled={isDownloading}
+                                        >
+                                          {isDownloading ? `${progress}%` : 'Fetch'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {/* Videos Pagination Controls */}
+                            {filteredAdminVideos.length > videosPerPage && (
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '0.75rem', borderTop: '1px solid var(--glass-border)' }}>
+                                <button 
+                                  className="btn btn-outline" 
+                                  onClick={() => setVideoGalleryPage(prev => Math.max(prev - 1, 1))}
+                                  disabled={videoGalleryPage === 1}
+                                  style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}
+                                >
+                                  Prev
+                                </button>
+                                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                  Page {videoGalleryPage} of {totalVideoPages}
+                                </span>
+                                <button 
+                                  className="btn btn-outline" 
+                                  onClick={() => setVideoGalleryPage(prev => Math.min(prev + 1, totalVideoPages))}
+                                  disabled={videoGalleryPage === totalVideoPages}
+                                  style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}
+                                >
+                                  Next
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -2132,6 +2501,26 @@ export default function App() {
               <X size={18} style={{ display: 'inline', verticalAlign: 'text-bottom' }} /> Close View
             </button>
             <img src={rtc.lightboxImage} alt="Shared Full Size" className="lightbox-img" />
+          </div>
+        </div>
+      )}
+
+      {/* Video Preview Modal */}
+      {previewVideoUrl && (
+        <div className="lightbox" onClick={() => setPreviewVideoUrl(null)}>
+          <div className="lightbox-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '800px', width: '90%' }}>
+            <div style={{ position: 'absolute', top: '-2.75rem', right: 0 }}>
+              <button className="lightbox-close" onClick={() => setPreviewVideoUrl(null)}>
+                <X size={18} style={{ display: 'inline', verticalAlign: 'text-bottom' }} /> Close Video
+              </button>
+            </div>
+            <video 
+              src={previewVideoUrl} 
+              controls 
+              autoPlay 
+              playsInline 
+              style={{ width: '100%', maxHeight: '75vh', borderRadius: '8px', background: '#000' }} 
+            />
           </div>
         </div>
       )}
