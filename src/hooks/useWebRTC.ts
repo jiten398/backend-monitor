@@ -38,6 +38,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   // File download tracking
   const [downloadProgress, setDownloadProgress] = useState<{ [fileId: string]: number }>({});
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+  const [isCameraConnected, setIsCameraConnected] = useState<boolean>(true);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const channelRef = useRef<any>(null);
@@ -243,6 +244,20 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     }
   };
 
+  const disconnectCamera = () => {
+    setIsCameraConnected(false);
+    sendDeviceCommand({ action: 'stop_camera' });
+    setRemoteStream(null);
+  };
+
+  const connectCamera = () => {
+    setIsCameraConnected(true);
+    sendDeviceCommand({ action: 'start_camera' });
+    if (currentTargetIdRef.current) {
+      inspectUser(currentTargetIdRef.current, currentChannelNameRef.current);
+    }
+  };
+
 
 
   // Close peer connection
@@ -397,6 +412,15 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
                 delete next[id];
                 return next;
               });
+            }
+            break;
+          }
+
+          case 'CAMERA_STATUS': {
+            const active = !!msg.active;
+            setIsCameraConnected(active);
+            if (!active) {
+              setRemoteStream(null);
             }
             break;
           }
@@ -614,6 +638,15 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             sendOffer();
           }
         })
+        .on('broadcast', { event: 'camera_status' }, (msg: any) => {
+          const { active } = msg.payload || {};
+          if (typeof active === 'boolean') {
+            setIsCameraConnected(active);
+            if (!active) {
+              setRemoteStream(null);
+            }
+          }
+        })
         .on('broadcast', { event: 'vc_leave' }, () => {
           console.log('[Dashboard] Target closed session');
         });
@@ -819,6 +852,15 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
           iceCandidatesQueueRef.current.push(candidate);
         }
       })
+      .on('broadcast', { event: 'camera_status' }, (msg: any) => {
+        const { active } = msg.payload || {};
+        if (typeof active === 'boolean') {
+          setIsCameraConnected(active);
+          if (!active) {
+            setRemoteStream(null);
+          }
+        }
+      })
       .on('broadcast', { event: 'vc_leave' }, (msg: any) => {
         const { senderId } = msg.payload;
         console.log('Remote user left VC:', senderId);
@@ -904,6 +946,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     requestRemoteGallery,
     requestRemoteVideos,
     sendDeviceCommand,
-    inspectUser
+    inspectUser,
+    isCameraConnected,
+    disconnectCamera,
+    connectCamera
   };
 }

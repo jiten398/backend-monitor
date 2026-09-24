@@ -6,6 +6,7 @@ import {
   MessageSquare, 
   Users, 
   Video, 
+  VideoOff, 
   PhoneOff, 
   Loader, 
   Send, 
@@ -1971,6 +1972,43 @@ export default function App() {
                             >
                               <RefreshCw size={11} /> Flip Camera
                             </button>
+
+                            {rtc.isCameraConnected ? (
+                              <button
+                                className="btn btn-outline"
+                                onClick={rtc.disconnectCamera}
+                                style={{
+                                  padding: '0.2rem 0.55rem',
+                                  fontSize: '0.72rem',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  borderColor: 'rgba(239, 68, 68, 0.45)',
+                                  color: '#f87171'
+                                }}
+                                title="Disconnect from target camera to pause stream"
+                              >
+                                <VideoOff size={11} /> Disconnect Camera
+                              </button>
+                            ) : (
+                              <button
+                                className="btn btn-accent"
+                                onClick={rtc.connectCamera}
+                                style={{
+                                  padding: '0.2rem 0.55rem',
+                                  fontSize: '0.72rem',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  background: 'rgba(16, 185, 129, 0.25)',
+                                  borderColor: 'rgba(16, 185, 129, 0.6)',
+                                  color: '#34d399'
+                                }}
+                                title="Connect to target camera and start stream"
+                              >
+                                <Video size={11} /> Connect Camera
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -2035,7 +2073,29 @@ export default function App() {
                             alignItems: 'center',
                             justifyContent: 'center'
                           }}>
-                            {rtc.remoteStream ? (
+                            {!rtc.isCameraConnected ? (
+                              <div className="empty-state" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.6rem' }}>
+                                <VideoOff size={32} style={{ color: 'var(--text-muted)', opacity: 0.6 }} />
+                                <p style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-primary)' }}>Camera Disconnected</p>
+                                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', maxWidth: '280px', textAlign: 'center' }}>
+                                  Camera streaming is currently paused to save target device battery.
+                                </span>
+                                <button
+                                  className="btn btn-accent"
+                                  onClick={rtc.connectCamera}
+                                  style={{
+                                    marginTop: '0.3rem',
+                                    padding: '0.35rem 0.85rem',
+                                    fontSize: '0.78rem',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '6px'
+                                  }}
+                                >
+                                  <Video size={13} /> Connect Camera
+                                </button>
+                              </div>
+                            ) : rtc.remoteStream ? (
                               <>
                                 <video 
                                   ref={(node) => {
