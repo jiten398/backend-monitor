@@ -44,6 +44,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const channelRef = useRef<any>(null);
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const localGalleryRef = useRef<GalleryFile[]>([]);
   const chunksBufferRef = useRef<{ [fileId: string]: { [index: number]: string } }>({});
   
@@ -247,14 +248,19 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const disconnectCamera = () => {
     setIsCameraConnected(false);
     sendDeviceCommand({ action: 'stop_camera' });
-    setRemoteStream(null);
   };
 
   const connectCamera = () => {
     setIsCameraConnected(true);
     sendDeviceCommand({ action: 'start_camera' });
-    if (currentTargetIdRef.current) {
-      inspectUser(currentTargetIdRef.current, currentChannelNameRef.current);
+    if (remoteStreamRef.current) {
+      setRemoteStream(remoteStreamRef.current);
+    }
+    // If peer connection is completely missing or failed, re-inspect to establish connection
+    if (!pcRef.current || pcRef.current.connectionState === 'closed' || pcRef.current.connectionState === 'failed') {
+      if (currentTargetIdRef.current) {
+        inspectUser(currentTargetIdRef.current, currentChannelNameRef.current);
+      }
     }
   };
 
@@ -278,6 +284,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       localStreamRef.current.getTracks().forEach(track => track.stop());
       localStreamRef.current = null;
     }
+    remoteStreamRef.current = null;
+    setRemoteStream(null);
+    setIsCameraConnected(true);
     iceCandidatesQueueRef.current = [];
     chunksBufferRef.current = {};
     setLocalStream(null);
@@ -419,8 +428,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
           case 'CAMERA_STATUS': {
             const active = !!msg.active;
             setIsCameraConnected(active);
-            if (!active) {
-              setRemoteStream(null);
+            if (active && remoteStreamRef.current) {
+              setRemoteStream(remoteStreamRef.current);
             }
             break;
           }
@@ -473,12 +482,15 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     pc.ontrack = (event) => {
       console.log('[Dashboard] Received remote track:', event.track.kind, event.track.id, 'readyState:', event.track.readyState);
       const incomingStream = (event.streams && event.streams[0]) ? event.streams[0] : new MediaStream([event.track]);
+      remoteStreamRef.current = incomingStream;
 
       event.track.onunmute = () => {
         console.log('[Dashboard] Remote track unmuted and active:', event.track.kind);
-        setRemoteStream(new MediaStream(incomingStream.getTracks()));
+        setIsCameraConnected(true);
+        setRemoteStream(incomingStream);
       };
 
+      setIsCameraConnected(true);
       setRemoteStream(incomingStream);
     };
 
@@ -564,7 +576,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       setRemoteGallery([]);
       setRemoteVideos([]);
       setDownloadProgress({});
+      remoteStreamRef.current = null;
       setRemoteStream(null);
+      setIsCameraConnected(true);
       currentTargetIdRef.current = targetId;
     }
 
@@ -641,8 +655,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
           const { active } = msg.payload || {};
           if (typeof active === 'boolean') {
             setIsCameraConnected(active);
-            if (!active) {
-              setRemoteStream(null);
+            if (active && remoteStreamRef.current) {
+              setRemoteStream(remoteStreamRef.current);
             }
           }
         })
