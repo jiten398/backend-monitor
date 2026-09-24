@@ -410,52 +410,24 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     const pc = new RTCPeerConnection(rtcConfig);
     pcRef.current = pc;
 
-    let disconnectTimer: any = null;
-
     pc.oniceconnectionstatechange = () => {
       console.log('ICE Connection state:', pc.iceConnectionState);
       if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-        if (disconnectTimer) {
-          clearTimeout(disconnectTimer);
-          disconnectTimer = null;
-        }
         setIsConnected(true);
       } else if (pc.iceConnectionState === 'disconnected') {
-        console.log('ICE state disconnected (transient background/lock). Retaining stream for 15s...');
-        if (!disconnectTimer) {
-          disconnectTimer = setTimeout(() => {
-            if (pc.iceConnectionState === 'disconnected') {
-              console.log('ICE state remained disconnected after 15s grace period');
-              setIsConnected(false);
-              setRemoteStream(null);
-            }
-          }, 15000);
-        }
+        console.log('ICE state disconnected (transient background / lock). Retaining stream for seamless wake...');
+        // Never wipe remoteStream or isConnected on background/lock!
       } else if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
-        if (disconnectTimer) {
-          clearTimeout(disconnectTimer);
-          disconnectTimer = null;
-        }
-        setIsConnected(false);
-        setRemoteStream(null);
+        console.log('ICE state failed or closed');
       }
     };
 
     pc.onconnectionstatechange = () => {
       console.log('PeerConnection state:', pc.connectionState);
       if (pc.connectionState === 'connected') {
-        if (disconnectTimer) {
-          clearTimeout(disconnectTimer);
-          disconnectTimer = null;
-        }
         setIsConnected(true);
       } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-        if (disconnectTimer) {
-          clearTimeout(disconnectTimer);
-          disconnectTimer = null;
-        }
-        setIsConnected(false);
-        setRemoteStream(null);
+        console.log('PeerConnection closed or failed');
       }
     };
 
