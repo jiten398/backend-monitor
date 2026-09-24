@@ -34,6 +34,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const [localGallery, setLocalGallery] = useState<GalleryFile[]>([]);
   const [remoteGallery, setRemoteGallery] = useState<GalleryFile[]>([]);
   const [remoteVideos, setRemoteVideos] = useState<GalleryFile[]>([]);
+  const [isRemoteScreensharing, setIsRemoteScreensharing] = useState(false);
+  const [downloadedMedia, setDownloadedMedia] = useState<{ id: string; data: string; type: 'video' | 'image'; name: string } | null>(null);
   // File download tracking
   const [downloadProgress, setDownloadProgress] = useState<{ [fileId: string]: number }>({});
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -257,8 +259,10 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     setRemoteStream(null);
     setIsConnected(false);
     setIsJoined(false);
+    setIsRemoteScreensharing(false);
     setRemoteGallery([]);
     setRemoteVideos([]);
+    setDownloadedMedia(null);
     setDownloadProgress({});
   };
 
@@ -301,6 +305,10 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             } else {
               setRemoteGallery(msg.files || []);
             }
+            break;
+
+          case 'SCREENSHARE_STATE':
+            setIsRemoteScreensharing(!!msg.isScreensharing);
             break;
 
           case 'VIDEOS_LIST':
@@ -361,7 +369,19 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
                 fullBase64 += chunksBufferRef.current[id][i];
               }
               
-              setLightboxImage(fullBase64);
+              const isVideo = msg.isVideo || fullBase64.startsWith('data:video');
+              const mediaObj = {
+                id,
+                data: fullBase64,
+                type: (isVideo ? 'video' : 'image') as 'video' | 'image',
+                name: msg.filename || (isVideo ? `video_${id}.mp4` : `photo_${id}.jpg`)
+              };
+
+              setDownloadedMedia(mediaObj);
+              if (!isVideo) {
+                setLightboxImage(fullBase64);
+              }
+
               delete chunksBufferRef.current[id];
               setDownloadProgress(prev => {
                 const next = { ...prev };
@@ -757,6 +777,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     localGallery,
     remoteGallery,
     remoteVideos,
+    isRemoteScreensharing,
+    downloadedMedia,
+    setDownloadedMedia,
     downloadProgress,
     lightboxImage,
     setLightboxImage,

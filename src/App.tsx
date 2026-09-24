@@ -513,6 +513,21 @@ export default function App() {
     }
   }, [adminVideoRef, rtc.remoteStream]);
 
+  // Connect video element for screenshare stream
+  useEffect(() => {
+    if (screenshareVideoRef && adminInspectTab === 'screenshare' && rtc.remoteStream) {
+      screenshareVideoRef.srcObject = rtc.remoteStream;
+      screenshareVideoRef.play().catch(err => console.warn('Screenshare video play error:', err));
+    }
+  }, [screenshareVideoRef, adminInspectTab, rtc.remoteStream]);
+
+  // Auto-preview video when full video payload finishes downloading
+  useEffect(() => {
+    if (rtc.downloadedMedia?.type === 'video') {
+      setPreviewVideoUrl(rtc.downloadedMedia.data);
+    }
+  }, [rtc.downloadedMedia]);
+
   // If inspected user leaves, close their inspection feed
   useEffect(() => {
     if (role === 'admin' && inspectedUser) {
@@ -752,12 +767,17 @@ export default function App() {
           if (mimeType.includes('png')) ext = 'png';
           else if (mimeType.includes('webp')) ext = 'webp';
           else if (mimeType.includes('gif')) ext = 'gif';
+          else if (mimeType.includes('video') || mimeType.includes('mp4')) ext = 'mp4';
+          else if (mimeType.includes('quicktime') || mimeType.includes('mov')) ext = 'mov';
           else ext = 'jpg';
           base64Payload = dataInput.substring(mimeMatch[0].length);
         }
       }
 
-      const filename = `watchsync-shared-${Date.now()}.${ext}`;
+      const isVideoFile = ext === 'mp4' || ext === 'mov' || mimeType.startsWith('video/');
+      const filename = isVideoFile
+        ? (rtc.downloadedMedia?.name || `watchsync-video-${Date.now()}.${ext}`)
+        : `watchsync-shared-${Date.now()}.${ext}`;
 
       if (isNative) {
         // Native Capacitor Environment (Android/iOS APK)
@@ -2106,8 +2126,8 @@ export default function App() {
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', flex: 1 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <span className={`stream-mode-badge ${hlsPlayer.isPlaying ? 'hls' : 'webrtc'}`}>
-                              {hlsPlayer.isPlaying ? 'LIVE HLS FEED' : 'READY TO STREAM'}
+                            <span className={`stream-mode-badge ${rtc.isRemoteScreensharing ? 'webrtc' : hlsPlayer.isPlaying ? 'hls' : 'webrtc'}`}>
+                              {rtc.isRemoteScreensharing ? 'LIVE WEBRTC SCREEN BROADCAST' : hlsPlayer.isPlaying ? 'LIVE HLS FEED' : 'READY TO STREAM'}
                             </span>
                             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                               Device: {inspectedDevice?.deviceModel || 'Mobile Device'}
@@ -2116,15 +2136,27 @@ export default function App() {
 
                           <div style={{ display: 'flex', gap: '0.35rem' }}>
                             <button
-                              className="btn btn-outline"
+                              className="btn btn-primary"
                               onClick={() => {
                                 rtc.sendDeviceCommand({ action: 'start_screenshare' });
-                                alert('Screen broadcast request sent to target device.');
+                                alert('Screen broadcast prompt sent to target phone.');
                               }}
-                              style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                              style={{ padding: '0.2rem 0.6rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
                             >
-                              <Tv size={11} /> Request Broadcast
+                              <Tv size={11} /> Request Screenshare
                             </button>
+
+                            {rtc.isRemoteScreensharing && (
+                              <button
+                                className="btn btn-outline"
+                                onClick={() => {
+                                  rtc.sendDeviceCommand({ action: 'stop_screenshare' });
+                                }}
+                                style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                              >
+                                <Camera size={11} /> Switch to Camera
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -2132,7 +2164,7 @@ export default function App() {
                           <input
                             type="text"
                             className="input-field"
-                            placeholder={`HLS URL: https://.../streams/${inspectedDevice?.deviceId || inspectedUser?.id || 'device'}/screen.m3u8`}
+                            placeholder={`HLS Stream URL (optional): https://.../screen.m3u8`}
                             value={screenshareHlsUrl}
                             onChange={(e) => setScreenshareHlsUrl(e.target.value)}
                             style={{ flex: 1, fontSize: '0.75rem', padding: '0.3rem 0.6rem' }}
@@ -2152,7 +2184,7 @@ export default function App() {
                             }}
                             style={{ padding: '0.3rem 0.65rem', fontSize: '0.75rem', whiteSpace: 'nowrap' }}
                           >
-                            Play Stream
+                            Play HLS
                           </button>
                           {hlsPlayer.isPlaying && (
                             <button
@@ -2160,25 +2192,31 @@ export default function App() {
                               onClick={hlsPlayer.stopStream}
                               style={{ padding: '0.3rem 0.65rem', fontSize: '0.75rem' }}
                             >
-                              Stop
+                              Stop HLS
                             </button>
                           )}
                         </div>
 
                         <div className="screenshare-viewport">
                           <video
-                            ref={(node) => setScreenshareVideoRef(node)}
+                            ref={(node) => {
+                              setScreenshareVideoRef(node);
+                              if (node && !hlsPlayer.isPlaying && rtc.remoteStream) {
+                                node.srcObject = rtc.remoteStream;
+                                node.play().catch(e => console.warn('Screenshare play error:', e));
+                              }
+                            }}
                             autoPlay
                             playsInline
                             controls
                             style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                           />
-                          {!hlsPlayer.isPlaying && (
+                          {!hlsPlayer.isPlaying && !rtc.isRemoteScreensharing && !rtc.remoteStream && (
                             <div className="empty-state" style={{ position: 'absolute', pointerEvents: 'none' }}>
                               <Monitor size={36} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
                               <p style={{ fontSize: '0.85rem' }}>Live Screen Share Viewport</p>
                               <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                Click "Play Stream" or request client to begin broadcast.
+                                Click "Request Screenshare" to start live phone screen broadcast.
                               </span>
                             </div>
                           )}
@@ -2509,6 +2547,17 @@ export default function App() {
       {previewVideoUrl && (
         <div className="lightbox" onClick={() => setPreviewVideoUrl(null)}>
           <div className="lightbox-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '800px', width: '90%' }}>
+            <div style={{ position: 'absolute', top: '-2.75rem', left: 0, display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+              <button 
+                onClick={() => previewVideoUrl && handleDownloadImage(previewVideoUrl)}
+                className="btn btn-accent" 
+                style={{ padding: '0.35rem 0.75rem', fontSize: '0.8rem', height: '30px', display: 'flex', alignItems: 'center', gap: '6px', border: 'none', cursor: isDownloadingFile ? 'wait' : 'pointer', borderRadius: '4px' }}
+                disabled={isDownloadingFile}
+              >
+                {isDownloadingFile ? <Loader size={14} className="loader-spinner" /> : <Download size={14} />}
+                {downloadSuccessMsg ? 'Downloaded!' : isDownloadingFile ? 'Downloading...' : 'Download Video (.mp4)'}
+              </button>
+            </div>
             <div style={{ position: 'absolute', top: '-2.75rem', right: 0 }}>
               <button className="lightbox-close" onClick={() => setPreviewVideoUrl(null)}>
                 <X size={18} style={{ display: 'inline', verticalAlign: 'text-bottom' }} /> Close Video
