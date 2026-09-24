@@ -513,9 +513,12 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     });
   };
 
-  // Create RTC Connection (called by admin to inspect a target user)
-  const inspectUser = async (targetId: string) => {
-    console.log('Admin initiating connection to inspect user:', targetId);
+  const currentChannelNameRef = useRef<string>('');
+
+  // Create RTC Connection (called by admin to inspect a target user/device)
+  const inspectUser = async (targetId: string, directChannelName?: string) => {
+    const targetChannel = directChannelName || (targetId.startsWith('device_') ? `device-signal-${targetId}` : activeChannelName || `device-signal-${targetId}`);
+    console.log(`Admin initiating connection to inspect target: ${targetId} on channel: ${targetChannel}`);
 
     // Never show or append media from the previously inspected participant.
     chunksBufferRef.current = {};
@@ -523,17 +526,73 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     setRemoteVideos([]);
     setDownloadProgress({});
     setRemoteStream(null);
-    
+
+    // If channel is different from currently subscribed channel, subscribe to target channel directly
+    if (!channelRef.current || currentChannelNameRef.current !== targetChannel) {
+      if (channelRef.current) {
+        try { supabase.removeChannel(channelRef.current); } catch {}
+        channelRef.current = null;
+      }
+      isSubscribedRef.current = false;
+      currentChannelNameRef.current = targetChannel;
+
+      const directChannel = supabase.channel(targetChannel, {
+        config: { broadcast: { self: false } }
+      });
+
+      directChannel
+        .on('broadcast', { event: 'webrtc_answer' }, async (msg: any) => {
+          const { answer, targetId: ansTarget } = msg.payload || {};
+          if (ansTarget !== userId) return;
+
+          console.log('[Dashboard] Received WebRTC Answer from target:', targetId);
+          if (pcRef.current) {
+            await pcRef.current.setRemoteDescription(new RTCSessionDescription(answer));
+            await processIceCandidatesQueue(pcRef.current);
+          }
+        })
+        .on('broadcast', { event: 'webrtc_candidate' }, async (msg: any) => {
+          const { candidate, targetId: candTarget } = msg.payload || {};
+          if (candTarget !== userId || !candidate) return;
+
+          if (pcRef.current && pcRef.current.remoteDescription) {
+            try {
+              await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+            } catch (e) {
+              console.error('[Dashboard] Error adding remote candidate:', e);
+            }
+          } else {
+            iceCandidatesQueueRef.current.push(candidate);
+          }
+        })
+        .on('broadcast', { event: 'vc_leave' }, () => {
+          console.log('[Dashboard] Target closed session');
+        });
+
+      channelRef.current = directChannel;
+
+      await new Promise<void>((resolve) => {
+        directChannel.subscribe((status: string) => {
+          console.log(`[Dashboard] Signaling channel ${targetChannel} status:`, status);
+          if (status === 'SUBSCRIBED') {
+            isSubscribedRef.current = true;
+            resolve();
+          }
+        });
+        setTimeout(() => resolve(), 2000);
+      });
+    }
+
     // Ensure signaling channel subscription is ready
     let attempts = 0;
-    while (!isSubscribedRef.current && attempts < 20) {
+    while (!isSubscribedRef.current && attempts < 15) {
       console.log('Waiting for signaling channel subscription readiness...');
-      await new Promise(r => setTimeout(r, 150));
+      await new Promise(r => setTimeout(r, 120));
       attempts++;
     }
 
     if (pcRef.current) {
-      pcRef.current.close();
+      try { pcRef.current.close(); } catch {}
       pcRef.current = null;
     }
     
@@ -551,8 +610,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     }
 
     pc.onicecandidate = (event) => {
-      if (event.candidate) {
-        channelRef.current?.send({
+      if (event.candidate && channelRef.current) {
+        channelRef.current.send({
           type: 'broadcast',
           event: 'webrtc_candidate',
           payload: {
@@ -567,15 +626,30 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
 
-    channelRef.current?.send({
-      type: 'broadcast',
-      event: 'webrtc_offer',
-      payload: {
-        offer: { type: offer.type, sdp: offer.sdp },
-        senderId: userId,
-        targetId
+    const sendOffer = async () => {
+      if (channelRef.current) {
+        console.log(`[Dashboard] Broadcasting webrtc_offer to ${targetId} on ${currentChannelNameRef.current}...`);
+        await channelRef.current.send({
+          type: 'broadcast',
+          event: 'webrtc_offer',
+          payload: {
+            offer: { type: offer.type, sdp: offer.sdp },
+            senderId: userId,
+            targetId
+          }
+        });
       }
-    });
+    };
+
+    await sendOffer();
+
+    // Auto-retry offer broadcast once if peer connection hasn't received an answer after 1.8s
+    setTimeout(() => {
+      if (pcRef.current && !pcRef.current.remoteDescription && channelRef.current) {
+        console.log('[Dashboard] Retrying webrtc_offer broadcast to ensure delivery...');
+        sendOffer();
+      }
+    }, 1800);
   };
 
   // Active channel name: explicit channelName or derived room-${roomCode}

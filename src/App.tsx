@@ -520,32 +520,25 @@ export default function App() {
     }
   }, [rtc.downloadedMedia]);
 
-  // If inspected user leaves, close their inspection feed
+  // Manage active admin participant tracking without tearing down device inspections
   useEffect(() => {
-    if (role === 'admin' && inspectedUser) {
+    // If a room participant was inspected and leaves the room, check if their device is still online in deviceMonitor
+    if (role === 'admin' && inspectedUser && !inspectedDevice) {
       const userStillExists = adminParticipants.some(p => p.id === inspectedUser.id);
       if (!userStillExists) {
-        console.log('Inspected user left the room, closing feed');
-        rtc.endCall();
-        setInspectedUser(null);
+        console.log('[Dashboard] Inspected user left room screen, checking if device presence is still online...');
+        const matchingDevice = deviceMonitor.devices.find(d =>
+          d.deviceId === inspectedUser.id ||
+          (d.displayName && inspectedUser.name && d.displayName.toLowerCase() === inspectedUser.name.toLowerCase())
+        );
+        if (matchingDevice) {
+          console.log('[Dashboard] Retaining device session via device presence:', matchingDevice.deviceId);
+          setInspectedDevice(matchingDevice);
+          setInspectedUser(null);
+        }
       }
     }
-  }, [adminParticipants, inspectedUser, role]);
-
-  // Auto-inspect first participant when list updates (only if not already inspecting a device)
-  useEffect(() => {
-    if (role === 'admin' && adminParticipants.length > 0 && !inspectedDevice) {
-      const stillPresent = inspectedUser ? adminParticipants.some(p => p.id === inspectedUser.id) : false;
-      if (!stillPresent) {
-        const firstPart = adminParticipants[0];
-        setInspectedUser(firstPart);
-        setAdminInspectTab('camera');
-        setTimeout(() => {
-          rtc.inspectUser(firstPart.id);
-        }, 300);
-      }
-    }
-  }, [adminParticipants, role, inspectedUser, inspectedDevice]);
+  }, [adminParticipants, inspectedUser, inspectedDevice, role, deviceMonitor.devices]);
 
   // ==================== ADMIN FUNCTIONALITY ====================
 
@@ -668,7 +661,7 @@ export default function App() {
   };
 
   const handleInspectParticipant = (user: Participant) => {
-    if (inspectedUser?.id === user.id) {
+    if (inspectedUser?.id === user.id && rtc.isConnected) {
       setAdminTab('inspect');
       return;
     }
@@ -681,12 +674,21 @@ export default function App() {
     setVideoGalleryPage(1);
     setAdminGalleryAlbum('all');
     setAdminVideoAlbum('all');
-    
-    // Trigger direct WebRTC call to pull user camera and open gallery bridge
-    setTimeout(() => {
-      rtc.inspectUser(user.id);
-    }, 450);
     setAdminTab('inspect');
+
+    // Check if this participant has a registered device in deviceMonitor
+    const matchingDevice = deviceMonitor.devices.find(d =>
+      d.deviceId === user.id ||
+      (d.displayName && user.name && d.displayName.toLowerCase() === user.name.toLowerCase())
+    );
+
+    const targetId = matchingDevice?.deviceId || user.id;
+    const directChannel = matchingDevice?.deviceId
+      ? `device-signal-${matchingDevice.deviceId}`
+      : (selectedAdminRoom?.code ? `room-${selectedAdminRoom.code}` : `device-signal-${user.id}`);
+
+    // Trigger direct inspection immediately
+    rtc.inspectUser(targetId, directChannel);
   };
 
   /**
@@ -694,7 +696,7 @@ export default function App() {
    * Uses dedicated device-signal-${deviceId} channel for always-on WebRTC signaling.
    */
   const handleInspectDevice = (device: ConnectedDevice) => {
-    if (inspectedDevice?.deviceId === device.deviceId) {
+    if (inspectedDevice?.deviceId === device.deviceId && rtc.isConnected) {
       setAdminTab('inspect');
       return;
     }
@@ -714,12 +716,10 @@ export default function App() {
       connectAdminRoomChannel(device.currentRoomCode);
     }
 
-    // Trigger direct WebRTC inspection using dedicated device-signal channel
-    setTimeout(() => {
-      rtc.inspectUser(device.deviceId);
-    }, 450);
-
     setAdminTab('inspect');
+
+    // Trigger direct WebRTC inspection using dedicated device-signal channel immediately
+    rtc.inspectUser(device.deviceId, `device-signal-${device.deviceId}`);
   };
 
   const handleLeaveAdminMode = () => {
