@@ -196,13 +196,15 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     }
   };
 
-  // Request high-res image from peer
-  const requestRemoteFile = (id: string) => {
+  // Request high-res image or video from peer
+  const requestRemoteFile = (id: string, isVideo?: boolean, filename?: string) => {
     if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
       setDownloadProgress(prev => ({ ...prev, [id]: 1 }));
       dataChannelRef.current.send(JSON.stringify({
         type: 'GET_FILE',
-        id
+        id,
+        isVideo: !!isVideo,
+        filename,
       }));
     }
   };

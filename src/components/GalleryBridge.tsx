@@ -10,7 +10,7 @@ interface GalleryBridgeProps {
   setLightboxImage?: (img: string | null) => void;
   addLocalFile: (file: File) => Promise<void>;
   removeLocalFile: (id: string) => void;
-  requestRemoteFile: (id: string) => void;
+  requestRemoteFile: (id: string, isVideo?: boolean, filename?: string) => void;
   requestRemoteGallery?: () => void;
   isConnected: boolean;
 }
@@ -253,7 +253,7 @@ export function GalleryBridge({
                         <div
                           key={file.id}
                           className="gallery-item"
-                          onClick={() => !isDownloading && requestRemoteFile(file.id)}
+                          onClick={() => !isDownloading && requestRemoteFile(file.id, file.type === 'video', file.name)}
                           title={`${file.name} • ${file.album || 'Photos'} (${formatSize(file.size)})`}
                         >
                           {file.thumbnail ? (

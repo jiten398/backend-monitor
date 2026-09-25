@@ -2238,7 +2238,7 @@ export default function App() {
                                   <div
                                     key={file.id}
                                     className="gallery-item"
-                                    onClick={() => !isDownloading && rtc.requestRemoteFile(file.id)}
+                                    onClick={() => !isDownloading && rtc.requestRemoteFile(file.id, false, file.name)}
                                     title={`${file.name} • ${file.album || 'Photos'}`}
                                   >
                                     {file.thumbnail ? (
@@ -2425,7 +2425,7 @@ export default function App() {
                                       <div style={{ display: 'flex', gap: '0.25rem', marginTop: '0.25rem' }}>
                                         <button
                                           className="btn btn-accent"
-                                          onClick={() => !isDownloading && rtc.requestRemoteFile(video.id)}
+                                          onClick={() => !isDownloading && rtc.requestRemoteFile(video.id, true, video.name)}
                                           style={{ flex: 1, padding: '0.2rem', fontSize: '0.68rem' }}
                                           disabled={isDownloading}
                                         >
