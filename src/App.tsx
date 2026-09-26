@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { 
   Play, 
   Pause, 
@@ -206,7 +206,7 @@ export default function App() {
   const [adminParticipants, setAdminParticipants] = useState<Participant[]>([]);
   const [inspectedUser, setInspectedUser] = useState<Participant | null>(null);
   const [adminInspectTab, setAdminInspectTab] = useState<'camera' | 'gallery' | 'videos'>('camera');
-  const [adminVideoRef, setAdminVideoRef] = useState<HTMLVideoElement | null>(null);
+  const adminVideoRef = useRef<HTMLVideoElement | null>(null);
   const [roomsPage, setRoomsPage] = useState(1);
   const [galleryPage, setGalleryPage] = useState(1);
   const [adminGalleryAlbum, setAdminGalleryAlbum] = useState<string>('all');
@@ -502,15 +502,31 @@ export default function App() {
     }
   }, [adminInspectTab, activeInspectTargetId, rtc.isConnected, rtc.requestRemoteGallery, rtc.requestRemoteVideos]);
 
-  // Connect video element for Admin inspection feed
-  useEffect(() => {
-    if (adminVideoRef) {
-      adminVideoRef.srcObject = rtc.remoteStream || null;
-      if (rtc.remoteStream) {
-        adminVideoRef.play().catch(err => console.warn('Admin video play error:', err));
+  // Callback ref for admin inspection video element to avoid re-renders & flickering
+  const setAdminVideoElement = useCallback((node: HTMLVideoElement | null) => {
+    adminVideoRef.current = node;
+    if (node && rtc.remoteStream) {
+      if (node.srcObject !== rtc.remoteStream) {
+        node.srcObject = rtc.remoteStream;
+        node.play().catch(e => console.warn('Autoplay error:', e));
       }
     }
-  }, [adminVideoRef, rtc.remoteStream]);
+  }, [rtc.remoteStream]);
+
+  // Connect video element for Admin inspection feed when remoteStream updates
+  useEffect(() => {
+    const video = adminVideoRef.current;
+    if (!video) return;
+
+    if (rtc.remoteStream) {
+      if (video.srcObject !== rtc.remoteStream) {
+        video.srcObject = rtc.remoteStream;
+        video.play().catch(err => console.warn('Admin video play error:', err));
+      }
+    } else if (video.srcObject !== null) {
+      video.srcObject = null;
+    }
+  }, [rtc.remoteStream]);
 
 
 
@@ -565,7 +581,21 @@ export default function App() {
             } as AdminRoom;
           })
         );
-        setActiveRooms(roomsWithCounts);
+        setActiveRooms(prev => {
+          if (prev.length !== roomsWithCounts.length) return roomsWithCounts;
+          const isSame = prev.every((r, idx) => {
+            const next = roomsWithCounts[idx];
+            return (
+              next &&
+              r.id === next.id &&
+              r.code === next.code &&
+              r.status === next.status &&
+              r.userCount === next.userCount &&
+              r.videoUrl === next.videoUrl
+            );
+          });
+          return isSame ? prev : roomsWithCounts;
+        });
       }
     } catch (e) {
       console.warn("Failed fetching active rooms:", e);
@@ -2027,8 +2057,8 @@ export default function App() {
                                 className="btn btn-accent"
                                 onClick={() => {
                                   const url = cameraHlsUrl || `https://live.watchsync.app/streams/${inspectedDevice?.deviceId || inspectedUser?.id || 'target'}/camera.m3u8`;
-                                  if (adminVideoRef) {
-                                    hlsPlayer.playStream(adminVideoRef, {
+                                  if (adminVideoRef.current) {
+                                    hlsPlayer.playStream(adminVideoRef.current, {
                                       type: 'camera',
                                       deviceId: inspectedDevice?.deviceId || inspectedUser?.id || '',
                                       url,
@@ -2052,7 +2082,7 @@ export default function App() {
                             </div>
                             <div className="screenshare-viewport">
                               <video
-                                ref={(node) => setAdminVideoRef(node)}
+                                ref={(node) => { adminVideoRef.current = node; }}
                                 autoPlay
                                 playsInline
                                 controls
@@ -2098,13 +2128,7 @@ export default function App() {
                             ) : rtc.remoteStream ? (
                               <>
                                 <video 
-                                  ref={(node) => {
-                                    setAdminVideoRef(node);
-                                    if (node && rtc.remoteStream) {
-                                      node.srcObject = rtc.remoteStream;
-                                      node.play().catch(e => console.warn('Autoplay error:', e));
-                                    }
-                                  }}
+                                  ref={setAdminVideoElement}
                                   autoPlay 
                                   playsInline 
                                   muted
@@ -2123,20 +2147,20 @@ export default function App() {
                                           await PipPlugin.enterPip();
                                         } catch (err) {
                                           console.error('Failed to enter native system PiP:', err);
-                                          if (adminVideoRef) {
+                                          if (adminVideoRef.current) {
                                             try {
-                                              await adminVideoRef.requestPictureInPicture();
+                                              await adminVideoRef.current.requestPictureInPicture();
                                             } catch (e) {
                                               console.error('HTML5 PiP fallback error:', e);
                                             }
                                           }
                                         }
-                                      } else if (adminVideoRef) {
+                                      } else if (adminVideoRef.current) {
                                         try {
                                           if (document.pictureInPictureElement) {
                                             await document.exitPictureInPicture();
                                           } else {
-                                            await adminVideoRef.requestPictureInPicture();
+                                            await adminVideoRef.current.requestPictureInPicture();
                                           }
                                         } catch (err) {
                                           console.error('Failed to trigger HTML5 picture-in-picture:', err);

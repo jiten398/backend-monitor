@@ -44,7 +44,23 @@ export function useDeviceMonitor() {
     try {
       localStorage.setItem(DEVICES_STORAGE_KEY, JSON.stringify(list));
     } catch {}
-    setDevices(list);
+
+    setDevices(prev => {
+      if (prev.length !== list.length) return list;
+      const hasMeaningfulChange = list.some((d, idx) => {
+        const p = prev[idx];
+        return (
+          !p ||
+          p.deviceId !== d.deviceId ||
+          p.isOnline !== d.isOnline ||
+          p.displayName !== d.displayName ||
+          p.platform !== d.platform ||
+          p.deviceModel !== d.deviceModel ||
+          p.currentRoomCode !== d.currentRoomCode
+        );
+      });
+      return hasMeaningfulChange ? list : prev;
+    });
   };
 
   useEffect(() => {
