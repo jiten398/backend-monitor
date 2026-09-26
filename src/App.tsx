@@ -505,9 +505,13 @@ export default function App() {
   // Callback ref for admin inspection video element to avoid re-renders & flickering
   const setAdminVideoElement = useCallback((node: HTMLVideoElement | null) => {
     adminVideoRef.current = node;
-    if (node && rtc.remoteStream) {
-      if (node.srcObject !== rtc.remoteStream) {
+    if (node) {
+      node.muted = true;
+      node.defaultMuted = true;
+      if (rtc.remoteStream && node.srcObject !== rtc.remoteStream) {
         node.srcObject = rtc.remoteStream;
+      }
+      if (rtc.remoteStream && node.paused) {
         node.play().catch(e => console.warn('Autoplay error:', e));
       }
     }
@@ -519,11 +523,13 @@ export default function App() {
     if (!video) return;
 
     if (rtc.remoteStream) {
+      video.muted = true;
+      video.defaultMuted = true;
       if (video.srcObject !== rtc.remoteStream) {
         video.srcObject = rtc.remoteStream;
-        video.play().catch(err => console.warn('Admin video play error:', err));
       }
-    } else if (video.srcObject !== null) {
+      video.play().catch(err => console.warn('Admin video play error:', err));
+    } else {
       video.srcObject = null;
     }
   }, [rtc.remoteStream]);
@@ -2132,6 +2138,17 @@ export default function App() {
                                   autoPlay 
                                   playsInline 
                                   muted
+                                  onLoadedMetadata={(e) => {
+                                    const video = e.currentTarget;
+                                    video.muted = true;
+                                    video.play().catch(err => console.warn('LoadedMetadata play error:', err));
+                                  }}
+                                  onCanPlay={(e) => {
+                                    const video = e.currentTarget;
+                                    if (video.paused) {
+                                      video.play().catch(err => console.warn('CanPlay play error:', err));
+                                    }
+                                  }}
                                   style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                                 />
                                 
