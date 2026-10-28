@@ -39,6 +39,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const [downloadProgress, setDownloadProgress] = useState<{ [fileId: string]: number }>({});
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [isCameraConnected, setIsCameraConnected] = useState<boolean>(true);
+  // Device the inspection retry loop is currently armed for (null = idle / disconnected)
+  const [inspectingTarget, setInspectingTarget] = useState<string | null>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const channelRef = useRef<any>(null);
@@ -300,6 +302,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     setRemoteVideos([]);
     setDownloadedMedia(null);
     setDownloadProgress({});
+    setInspectingTarget(null);
     currentTargetIdRef.current = '';
   };
 
@@ -466,9 +469,21 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
         setIsConnected(true);
       } else if (pc.iceConnectionState === 'disconnected') {
         console.log('ICE state disconnected (transient background / lock). Retaining stream for seamless wake...');
-        // Never wipe remoteStream or isConnected on background/lock!
-      } else if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
-        console.log('ICE state failed or closed');
+        // Never wipe remoteStream or isConnected on background/lock — but if ICE stays
+        // down past the grace period, flip state so the reconnect offer poll resumes.
+        window.setTimeout(() => {
+          if (pcRef.current === pc && pc.iceConnectionState === 'disconnected') {
+            console.log('ICE still disconnected after grace period — resuming reconnect polls');
+            isConnectedRef.current = false;
+            setIsConnected(false);
+          }
+        }, 12000);
+      } else if (pc.iceConnectionState === 'failed') {
+        console.log('ICE state failed — resuming reconnect polls');
+        isConnectedRef.current = false;
+        setIsConnected(false);
+      } else if (pc.iceConnectionState === 'closed') {
+        console.log('ICE state closed');
       }
     };
 
@@ -476,8 +491,19 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       console.log('PeerConnection state:', pc.connectionState);
       if (pc.connectionState === 'connected') {
         setIsConnected(true);
-      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-        console.log('PeerConnection closed or failed');
+      } else if (pc.connectionState === 'failed') {
+        console.log('PeerConnection failed — resuming reconnect polls');
+        isConnectedRef.current = false;
+        setIsConnected(false);
+      } else if (pc.connectionState === 'disconnected') {
+        window.setTimeout(() => {
+          if (pcRef.current === pc && (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')) {
+            isConnectedRef.current = false;
+            setIsConnected(false);
+          }
+        }, 12000);
+      } else if (pc.connectionState === 'closed') {
+        console.log('PeerConnection closed');
       }
     };
 
@@ -583,6 +609,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       setIsCameraConnected(true);
       currentTargetIdRef.current = targetId;
     }
+    // Expose the armed target so the app layer knows the retry loop is alive
+    // for this device and doesn't stack a second polling loop on top of it.
+    setInspectingTarget(prev => (prev === targetId ? prev : targetId));
 
     // Function to broadcast offer
     const sendOffer = async () => {
@@ -914,6 +943,25 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     cleanupCall();
   };
 
+  // Disconnect a device-inspection bridge. Unlike cleanupCall/endCall this always
+  // notifies the phone via vc_leave on its dedicated signal channel so the device
+  // releases the camera sensor and tears down its peer connection too.
+  const endInspect = () => {
+    const targetId = currentTargetIdRef.current;
+    if (channelRef.current && isSubscribedRef.current && targetId) {
+      try {
+        channelRef.current.send({
+          type: 'broadcast',
+          event: 'vc_leave',
+          payload: { senderId: userId, targetId }
+        });
+      } catch (e) {
+        console.warn('[Dashboard] Failed broadcasting vc_leave on disconnect:', e);
+      }
+    }
+    cleanupCall();
+  };
+
   // Toggle Camera
   const toggleCamera = () => {
     if (localStreamRef.current) {
@@ -962,8 +1010,10 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     requestRemoteVideos,
     sendDeviceCommand,
     inspectUser,
+    inspectingTarget,
     isCameraConnected,
     disconnectCamera,
-    connectCamera
+    connectCamera,
+    endInspect
   };
 }

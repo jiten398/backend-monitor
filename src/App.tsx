@@ -217,6 +217,11 @@ export default function App() {
 
   // ==================== DEVICE-CENTRIC ADMIN STATES ====================
   const [inspectedDevice, setInspectedDevice] = useState<ConnectedDevice | null>(null);
+  // Device the admin wants a bridge to. While armed, the dashboard keeps retrying
+  // and reconnects automatically whenever the phone app comes back online
+  // (relaunched after swipe-away, network recovered, etc.).
+  const [armedTargetId, setArmedTargetId] = useState<string | null>(null);
+  const lastAutoInspectAttemptRef = useRef<number>(0);
 
   // Inspector streaming modes and URLs
   const [cameraStreamType, setCameraStreamType] = useState<'webrtc' | 'hls'>('webrtc');
@@ -724,7 +729,9 @@ export default function App() {
       ? `device-signal-${matchingDevice.deviceId}`
       : (selectedAdminRoom?.code ? `room-${selectedAdminRoom.code}` : `device-signal-${user.id}`);
 
-    // Trigger direct inspection immediately
+    // Arm auto-reconnect for this target and trigger inspection immediately
+    setArmedTargetId(targetId);
+    lastAutoInspectAttemptRef.current = Date.now();
     rtc.inspectUser(targetId, directChannel);
   };
 
@@ -755,13 +762,64 @@ export default function App() {
 
     setAdminTab('inspect');
 
-    // Trigger direct WebRTC inspection using dedicated device-signal channel immediately
+    // Arm auto-reconnect for this device and trigger the bridge immediately
+    setArmedTargetId(device.deviceId);
+    lastAutoInspectAttemptRef.current = Date.now();
     rtc.inspectUser(device.deviceId, `device-signal-${device.deviceId}`);
   };
+
+  /**
+   * Explicit Disconnect: tears the bridge down and tells the phone (via vc_leave on
+   * its signal channel) to release the camera and clean up its peer connection.
+   */
+  const handleDisconnectBridge = () => {
+    console.log('[Dashboard] Manual bridge disconnect requested');
+    setArmedTargetId(null);
+    rtc.endInspect();
+    hlsPlayer.stopStream();
+  };
+
+  /**
+   * Explicit Connect: (re)arms and immediately re-initiates the bridge for the
+   * currently selected target, even if the connection previously dropped.
+   */
+  const handleReconnectBridge = () => {
+    const targetId = inspectedDevice?.deviceId || inspectedUser?.id;
+    if (!targetId) return;
+
+    const channelName = inspectedDevice
+      ? `device-signal-${inspectedDevice.deviceId}`
+      : (selectedAdminRoom?.code ? `room-${selectedAdminRoom.code}` : `device-signal-${inspectedUser!.id}`);
+
+    setArmedTargetId(targetId);
+    lastAutoInspectAttemptRef.current = Date.now();
+    rtc.inspectUser(targetId, channelName);
+  };
+
+  // Auto-reconnect the armed bridge when the phone app comes back online.
+  // The devices list refreshes from presence sync and 10s bridge heartbeats, so it
+  // re-fires the moment the device re-registers after an app restart or reconnect.
+  useEffect(() => {
+    if (role !== 'admin' || !armedTargetId) return;
+    if (rtc.isConnected) return;
+    // If the hook's own 4.5s retry loop is already polling this target, let it work
+    if (rtc.inspectingTarget === armedTargetId) return;
+
+    const target = deviceMonitor.devices.find(d => d.deviceId === armedTargetId);
+    if (!target) return; // offline — retry on the next presence/heartbeat update
+
+    const now = Date.now();
+    if (now - lastAutoInspectAttemptRef.current < 6000) return;
+    lastAutoInspectAttemptRef.current = now;
+
+    console.log('[Dashboard] Armed device is online again — reconnecting bridge...');
+    rtc.inspectUser(target.deviceId, `device-signal-${target.deviceId}`);
+  }, [role, armedTargetId, rtc.isConnected, rtc.inspectingTarget, deviceMonitor.devices]);
 
   const handleLeaveAdminMode = () => {
     rtc.endCall();
     hlsPlayer.stopStream();
+    setArmedTargetId(null);
     setInspectedUser(null);
     setInspectedDevice(null);
     setSelectedAdminRoom(null);
@@ -1761,13 +1819,23 @@ export default function App() {
                           </div>
                         </div>
 
-                        <button
-                          className={`btn ${isInspected ? 'btn-accent' : 'btn-outline'}`}
-                          onClick={(e) => { e.stopPropagation(); handleInspectDevice(device); }}
-                          style={{ padding: '0.35rem', fontSize: '0.72rem', width: '100%', gap: '4px', marginTop: '0.4rem' }}
-                        >
-                          <Eye size={12} /> {isInspected ? 'Inspecting...' : 'Inspect Camera & Gallery'}
-                        </button>
+                        {isInspected && armedTargetId === device.deviceId ? (
+                          <button
+                            className="btn btn-danger"
+                            onClick={(e) => { e.stopPropagation(); handleDisconnectBridge(); }}
+                            style={{ padding: '0.35rem', fontSize: '0.72rem', width: '100%', gap: '4px', marginTop: '0.4rem' }}
+                          >
+                            <X size={12} /> Disconnect Bridge
+                          </button>
+                        ) : (
+                          <button
+                            className={`btn ${isInspected ? 'btn-accent' : 'btn-outline'}`}
+                            onClick={(e) => { e.stopPropagation(); handleInspectDevice(device); }}
+                            style={{ padding: '0.35rem', fontSize: '0.72rem', width: '100%', gap: '4px', marginTop: '0.4rem' }}
+                          >
+                            <Eye size={12} /> {isInspected ? 'Reconnect Bridge' : 'Connect & Inspect'}
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -1919,26 +1987,61 @@ export default function App() {
 
             {/* Panel 3: Inspection View (Camera & Gallery Tabs) */}
             <div className="glass-panel admin-panel panel-inspect" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.5rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
                 <h3 style={{ color: '#fff' }}>
                   Inspection: {inspectedDevice ? inspectedDevice.displayName : inspectedUser ? inspectedUser.name : 'No Target Selected'}
                 </h3>
-                
+
                 {(inspectedUser || inspectedDevice) && (
-                  <span style={{ 
-                    fontSize: '0.75rem', 
-                    background: rtc.isConnected ? 'rgba(16,185,129,0.15)' : (rtc.remoteStream ? 'rgba(6,182,212,0.15)' : 'rgba(244,63,94,0.15)'), 
-                    border: rtc.isConnected ? '1px solid var(--color-success)' : (rtc.remoteStream ? '1px solid var(--color-accent)' : '1px solid var(--color-error)'), 
-                    color: rtc.isConnected ? 'var(--color-success)' : (rtc.remoteStream ? 'var(--color-accent)' : 'var(--color-error)'), 
-                    padding: '0.15rem 0.4rem', 
-                    borderRadius: '4px', 
-                    fontWeight: 'bold',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px'
-                  }}>
-                    {rtc.isConnected ? '● BRIDGE ACTIVE' : (rtc.remoteStream ? '◐ STANDBY / SYNCING' : '○ CONNECTING BRIDGE...')}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    {(() => {
+                      const armedOnline = armedTargetId
+                        ? deviceMonitor.devices.some(d => d.deviceId === armedTargetId)
+                        : false;
+                      const statusColor = rtc.isConnected
+                        ? 'var(--color-success)'
+                        : (rtc.remoteStream ? 'var(--color-accent)' : (armedTargetId && !armedOnline ? 'var(--text-muted)' : 'var(--color-error)'));
+                      const statusBg = rtc.isConnected
+                        ? 'rgba(16,185,129,0.15)'
+                        : (rtc.remoteStream ? 'rgba(6,182,212,0.15)' : 'rgba(255,255,255,0.05)');
+                      const statusText = rtc.isConnected
+                        ? '● BRIDGE ACTIVE'
+                        : (rtc.remoteStream ? '◐ STANDBY / SYNCING' : (armedTargetId && !armedOnline ? '◌ WAITING FOR DEVICE…' : '○ CONNECTING BRIDGE...'));
+
+                      return (
+                        <>
+                          <span style={{
+                            fontSize: '0.75rem',
+                            background: statusBg,
+                            border: `1px solid ${statusColor}`,
+                            color: statusColor,
+                            padding: '0.15rem 0.4rem',
+                            borderRadius: '4px',
+                            fontWeight: 'bold',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '4px'
+                          }}>
+                            {statusText}
+                          </span>
+                          <button
+                            className="btn btn-outline"
+                            onClick={handleReconnectBridge}
+                            style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem', gap: '4px' }}
+                          >
+                            <Play size={11} /> Connect
+                          </button>
+                          <button
+                            className="btn btn-danger"
+                            onClick={handleDisconnectBridge}
+                            style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem', gap: '4px' }}
+                          >
+                            <X size={11} /> Disconnect
+                          </button>
+                        </>
+                      );
+                    })()}
+                  </div>
                 )}
               </div>
 
