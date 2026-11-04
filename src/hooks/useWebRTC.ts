@@ -101,6 +101,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const isConnectedRef = useRef<boolean>(false);
   const currentTargetIdRef = useRef<string>('');
   const autoReconnectTimerRef = useRef<any>(null);
+  const lastOfferTimeRef = useRef<number>(0);
 
   // Sync refs
   useEffect(() => {
@@ -361,6 +362,21 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       setIsConnected(true);
       // Share local gallery list with peer if available
       broadcastGalleryList(localGalleryRef.current);
+
+      // Automatically request device photos and videos immediately so they are loaded when admin opens the tabs!
+      window.setTimeout(() => {
+        if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
+          console.log('[Dashboard] Auto-requesting device gallery...');
+          dataChannelRef.current.send(JSON.stringify({ type: 'GET_GALLERY' }));
+        }
+      }, 150);
+
+      window.setTimeout(() => {
+        if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
+          console.log('[Dashboard] Auto-requesting device videos...');
+          dataChannelRef.current.send(JSON.stringify({ type: 'GET_VIDEOS' }));
+        }
+      }, 600);
     };
 
     dc.onclose = () => {
@@ -583,13 +599,24 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
 
     pc.ontrack = (event) => {
       console.log('[Dashboard] Received remote track:', event.track.kind, event.track.id, 'readyState:', event.track.readyState);
-      const incomingStream = (event.streams && event.streams[0]) ? event.streams[0] : new MediaStream([event.track]);
-      remoteStreamRef.current = incomingStream;
+      let incomingStream = (event.streams && event.streams[0]) ? event.streams[0] : null;
+      if (!incomingStream) {
+        if (!remoteStreamRef.current) {
+          remoteStreamRef.current = new MediaStream();
+        }
+        // Avoid adding duplicate tracks
+        if (!remoteStreamRef.current.getTracks().some(t => t.id === event.track.id)) {
+          remoteStreamRef.current.addTrack(event.track);
+        }
+        incomingStream = remoteStreamRef.current;
+      } else {
+        remoteStreamRef.current = incomingStream;
+      }
 
       event.track.onunmute = () => {
         console.log('[Dashboard] Remote track unmuted and active:', event.track.kind);
         setIsCameraConnected(true);
-        setRemoteStream(incomingStream);
+        if (incomingStream) setRemoteStream(incomingStream);
       };
 
       setIsCameraConnected(true);
@@ -687,25 +714,86 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     // for this device and doesn't stack a second polling loop on top of it.
     setInspectingTarget(prev => (prev === targetId ? prev : targetId));
 
-    // Function to broadcast offer
-    const sendOffer = async () => {
-      if (channelRef.current && isSubscribedRef.current && pcRef.current) {
-        try {
-          console.log(`[Dashboard] Broadcasting webrtc_offer to ${targetId} on ${currentChannelNameRef.current}...`);
-          const offer = await pcRef.current.createOffer();
-          await pcRef.current.setLocalDescription(offer);
-          await channelRef.current.send({
+    // Helper to construct a fresh RTCPeerConnection and gallery DataChannel for inspection
+    const createInspectConnection = () => {
+      if (pcRef.current) {
+        try { pcRef.current.close(); } catch {}
+        pcRef.current = null;
+      }
+
+      iceCandidatesQueueRef.current = [];
+      const pc = createPeerConnection();
+
+      const dc = pc.createDataChannel('gallery-bridge');
+      setupDataChannel(dc);
+
+      try {
+        pc.addTransceiver('video', { direction: 'recvonly' });
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+      } catch (e) {
+        console.warn('Failed adding receive-only transceivers:', e);
+      }
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate && channelRef.current) {
+          channelRef.current.send({
             type: 'broadcast',
-            event: 'webrtc_offer',
+            event: 'webrtc_candidate',
             payload: {
-              offer: { type: offer.type, sdp: offer.sdp },
+              candidate: event.candidate.toJSON(),
               senderId: userId,
               targetId
             }
           });
-        } catch (err) {
-          console.warn('[Dashboard] sendOffer error:', err);
         }
+      };
+
+      return pc;
+    };
+
+    // Function to broadcast offer
+    const sendOffer = async (forceNew = false) => {
+      if (!channelRef.current || !isSubscribedRef.current) return;
+      if (!forceNew && isConnectedRef.current) {
+        console.log('[Dashboard] sendOffer skipped: DataChannel already connected');
+        return;
+      }
+
+      // Check if handshake is currently actively connecting
+      if (!forceNew && pcRef.current && (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking')) {
+        console.log('[Dashboard] sendOffer deferred: WebRTC handshake already in progress');
+        return;
+      }
+
+      // Rate limit offers to at most once per 3.5s
+      const now = Date.now();
+      if (!forceNew && now - lastOfferTimeRef.current < 3500) {
+        return;
+      }
+      lastOfferTimeRef.current = now;
+
+      try {
+        let pc = pcRef.current;
+        // If peer connection is missing, closed, failed, or stuck in an invalid signaling state, create a fresh one!
+        if (!pc || forceNew || pc.connectionState === 'closed' || pc.connectionState === 'failed' || pc.signalingState !== 'stable') {
+          pc = createInspectConnection();
+        }
+
+        console.log(`[Dashboard] Broadcasting webrtc_offer to ${targetId} on ${currentChannelNameRef.current}...`);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await channelRef.current.send({
+          type: 'broadcast',
+          event: 'webrtc_offer',
+          payload: {
+            offer: { type: offer.type, sdp: offer.sdp },
+            senderId: userId,
+            targetId,
+            timestamp: now
+          }
+        });
+      } catch (err) {
+        console.warn('[Dashboard] sendOffer error:', err);
       }
     };
 
@@ -758,10 +846,13 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
         .on('broadcast', { event: 'bridge_heartbeat' }, async (msg: any) => {
           const { senderId } = msg.payload || {};
           console.log(`[Dashboard] Received bridge_heartbeat from ${senderId}`);
-          // If bridge is not connected or ICE dropped, auto-reconnect immediately!
-          if (!isConnectedRef.current && targetId === senderId) {
-            console.log('[Dashboard] Target device sent heartbeat while disconnected. Auto-reconnecting...');
-            sendOffer();
+          // If bridge is not connected and not currently actively handshaking, reconnect!
+          if (targetId === senderId && !isConnectedRef.current) {
+            const isConnecting = pcRef.current && (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking');
+            if (!isConnecting) {
+              console.log('[Dashboard] Target device sent heartbeat while disconnected. Auto-reconnecting...');
+              sendOffer();
+            }
           }
         })
         .on('broadcast', { event: 'camera_status' }, (msg: any) => {
@@ -799,47 +890,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       attempts++;
     }
 
-    if (pcRef.current) {
-      try { pcRef.current.close(); } catch {}
-      pcRef.current = null;
-    }
-    
-    iceCandidatesQueueRef.current = [];
-    const pc = createPeerConnection();
-
-    const dc = pc.createDataChannel('gallery-bridge');
-    setupDataChannel(dc);
-
-    try {
-      pc.addTransceiver('video', { direction: 'recvonly' });
-      pc.addTransceiver('audio', { direction: 'recvonly' });
-    } catch (e) {
-      console.warn('Failed adding receive-only transceivers:', e);
-    }
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate && channelRef.current) {
-        channelRef.current.send({
-          type: 'broadcast',
-          event: 'webrtc_candidate',
-          payload: {
-            candidate: event.candidate.toJSON(),
-            senderId: userId,
-            targetId
-          }
-        });
-      }
-    };
-
-    await sendOffer();
-
-    // Auto-retry offer broadcast once if peer connection hasn't received an answer after 1.8s
-    setTimeout(() => {
-      if (pcRef.current && !pcRef.current.remoteDescription && channelRef.current) {
-        console.log('[Dashboard] Retrying webrtc_offer broadcast to ensure delivery...');
-        sendOffer();
-      }
-    }, 1800);
+    // Initialize fresh connection and send offer
+    createInspectConnection();
+    await sendOffer(true);
 
     // Continuous auto-reconnect polling while inspecting this device:
     // If phone sleeps or switches apps, automatically reconnects as soon as phone wakes
@@ -848,18 +901,23 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     }
     autoReconnectTimerRef.current = setInterval(() => {
       if (currentTargetIdRef.current === targetId && !isConnectedRef.current && channelRef.current && isSubscribedRef.current) {
-        console.log(`[Dashboard] Auto-reconnect poll for ${targetId}...`);
-        sendOffer();
+        const isConnecting = pcRef.current && (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking');
+        if (!isConnecting) {
+          console.log(`[Dashboard] Auto-reconnect poll for ${targetId}...`);
+          sendOffer();
+        }
       }
-    }, 4500);
+    }, 5000);
   };
 
   // Active channel name: explicit channelName or derived room-${roomCode}
   const activeChannelName = channelName || (roomCode ? `room-${roomCode}` : '');
 
-  // Set up signaling channel
+  // Set up signaling channel for Room Calls (Client Mode & Room VC)
   useEffect(() => {
-    if (!activeChannelName) return;
+    // device-signal-* channels are exclusively managed by inspectUser().
+    // Never run room call signaling on device-signal-* channels!
+    if (!activeChannelName || activeChannelName.startsWith('device-signal-')) return;
 
     isSubscribedRef.current = false;
     channelRef.current = supabase.channel(activeChannelName, {

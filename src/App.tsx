@@ -466,27 +466,13 @@ export default function App() {
   // For Admin Mode: uses inspected device's room code or selected admin room
   const getRTCParams = () => {
     if (role === 'admin') {
-      if (inspectedDevice) {
-        return {
-          roomCode: inspectedDevice.currentRoomCode || '',
-          userId: 'admin_control',
-          userName: 'Dashboard Monitor',
-          channelName: `device-signal-${inspectedDevice.deviceId}`
-        };
-      }
-      if (inspectedUser) {
-        return {
-          roomCode: selectedAdminRoom?.code || '',
-          userId: 'admin_control',
-          userName: 'Dashboard Monitor',
-          channelName: `device-signal-${inspectedUser.id}`
-        };
-      }
-      const roomCode = selectedAdminRoom?.code || '';
+      const roomCode = selectedAdminRoom?.code || (inspectedDevice?.currentRoomCode || '');
       return {
         roomCode,
         userId: 'admin_control',
         userName: 'Dashboard Monitor',
+        // Admin device inspection is exclusively handled via rtc.inspectUser() on device-signal-* channels.
+        // We only bind a room channel here if the admin has explicitly joined a WatchSync room.
         channelName: roomCode ? `room-${roomCode}` : ''
       };
     }
@@ -2397,9 +2383,18 @@ export default function App() {
                     {/* GALLERY BRIDGE INSPECTOR TAB */}
                     {adminInspectTab === 'gallery' && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', flex: 1 }}>
-                        <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                          Browsing device gallery files across all folders (Screenshots, WhatsApp, Downloads, Camera, etc.). Click thumbnails to request high-res image data over direct WebRTC DataChannel.
-                        </p>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                          <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: 0 }}>
+                            Browsing device gallery files across all folders (Screenshots, WhatsApp, Downloads, Camera, etc.). Click thumbnails to load high-res photos.
+                          </p>
+                          <button
+                            className="btn btn-outline"
+                            onClick={rtc.requestRemoteGallery}
+                            style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                          >
+                            <RefreshCw size={11} /> Refresh Photos
+                          </button>
+                        </div>
 
                         {/* Album filter chips */}
                         {Object.keys(adminAlbums).length > 0 && (
@@ -2435,7 +2430,14 @@ export default function App() {
                           <div className="empty-state" style={{ padding: '3rem 1rem' }}>
                             <FileImage size={32} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
                             <h3>User's Gallery is Empty</h3>
-                            <p style={{ fontSize: '0.8rem' }}>Ask the user to grant media permissions or add photos.</p>
+                            <p style={{ fontSize: '0.8rem' }}>Ask the user to grant media permissions or sync photos.</p>
+                            <button 
+                              className="btn btn-primary" 
+                              onClick={rtc.requestRemoteGallery}
+                              style={{ marginTop: '0.75rem', padding: '0.35rem 0.8rem', fontSize: '0.75rem' }}
+                            >
+                              Sync Photos Now
+                            </button>
                           </div>
                         ) : filteredAdminGallery.length === 0 ? (
                           <div className="empty-state" style={{ padding: '2rem 1rem' }}>
