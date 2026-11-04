@@ -41,6 +41,7 @@ async function loadHlsJs(): Promise<any> {
   return new Promise((resolve, reject) => {
     const script = document.createElement('script');
     script.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js';
+    script.crossOrigin = 'anonymous';
     script.async = true;
     script.onload = () => {
       if ((window as any).Hls) {

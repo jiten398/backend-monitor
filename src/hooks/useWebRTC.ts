@@ -369,8 +369,13 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       setIsConnected(false);
     };
 
-    dc.onerror = (err) => {
-      console.error('DataChannel error:', err);
+    dc.onerror = (err: any) => {
+      const reason = err?.error?.message || err?.message || '';
+      if (reason.includes('Close called') || reason.includes('User-Initiated Abort')) {
+        console.log('[Dashboard] WebRTC DataChannel connection closed cleanly');
+        return;
+      }
+      console.warn('DataChannel error:', err);
     };
 
     dc.onmessage = async (event) => {
@@ -724,8 +729,16 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
 
           console.log('[Dashboard] Received WebRTC Answer from target:', targetId);
           if (pcRef.current) {
-            await pcRef.current.setRemoteDescription(new RTCSessionDescription(answer));
-            await processIceCandidatesQueue(pcRef.current);
+            if (pcRef.current.signalingState === 'have-local-offer') {
+              try {
+                await pcRef.current.setRemoteDescription(new RTCSessionDescription(answer));
+                await processIceCandidatesQueue(pcRef.current);
+              } catch (descErr) {
+                console.warn('[Dashboard] Failed applying remote answer description:', descErr);
+              }
+            } else {
+              console.log('[Dashboard] Ignoring duplicate answer; signalingState is already:', pcRef.current.signalingState);
+            }
           }
         })
         .on('broadcast', { event: 'webrtc_candidate' }, async (msg: any) => {
@@ -943,8 +956,16 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
 
         console.log('Received WebRTC Answer');
         if (pcRef.current) {
-          await pcRef.current.setRemoteDescription(new RTCSessionDescription(answer));
-          await processIceCandidatesQueue(pcRef.current);
+          if (pcRef.current.signalingState === 'have-local-offer') {
+            try {
+              await pcRef.current.setRemoteDescription(new RTCSessionDescription(answer));
+              await processIceCandidatesQueue(pcRef.current);
+            } catch (descErr) {
+              console.warn('[WebRTC] Failed applying remote answer description:', descErr);
+            }
+          } else {
+            console.log('[WebRTC] Ignoring duplicate answer; signalingState is already:', pcRef.current.signalingState);
+          }
         }
       })
       .on('broadcast', { event: 'webrtc_candidate' }, async (msg: any) => {

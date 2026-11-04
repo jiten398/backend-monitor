@@ -197,7 +197,7 @@ export default function App() {
   const localTsRef = useRef(0);
   const chatMessagesEndRef = useRef<HTMLDivElement>(null);
   const notifiedRoomCodesRef = useRef<Set<string>>(new Set());
-  const lastCheckedRoomTimeRef = useRef<string>(new Date().toISOString());
+  const lastCheckedRoomTimeRef = useRef<number>(Date.now());
   const adminGalleryRequestTargetRef = useRef<string | null>(null);
 
   // ==================== ADMIN MODE STATES ====================
@@ -410,7 +410,7 @@ export default function App() {
     // 2. HTTP Polling Fallback (runs every 6 seconds as a backup if Realtime is offline/unconfigured)
     const checkNewRooms = async () => {
       try {
-        const { data: newRooms } = await supabase
+        const { data: newRooms, error: pollErr } = await supabase
           .from('rooms')
           .select('code, host_name, created_at')
           .gt('created_at', lastCheckedRoomTimeRef.current)
@@ -418,10 +418,14 @@ export default function App() {
           .order('created_at', { ascending: false })
           .limit(3);
 
+        if (pollErr) {
+          return;
+        }
+
         if (newRooms && newRooms.length > 0) {
           // Update the ref to the latest room timestamp to avoid duplicate notifications
-          const latestTime = newRooms[0].created_at;
-          if (new Date(latestTime) > new Date(lastCheckedRoomTimeRef.current)) {
+          const latestTime = Number(newRooms[0].created_at);
+          if (latestTime > lastCheckedRoomTimeRef.current) {
             lastCheckedRoomTimeRef.current = latestTime;
           }
 
