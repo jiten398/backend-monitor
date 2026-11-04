@@ -765,8 +765,17 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
         return;
       }
 
-      // Rate limit offers to at most once per 3.5s
       const now = Date.now();
+
+      // If an offer is already in flight and waiting for answer, do not wipe it out unless 10s passed
+      if (!forceNew && pcRef.current && pcRef.current.signalingState === 'have-local-offer') {
+        if (now - lastOfferTimeRef.current < 10000) {
+          console.log('[Dashboard] Offer in flight: waiting for answer from target device...');
+          return;
+        }
+      }
+
+      // Rate limit offers to at most once per 3.5s
       if (!forceNew && now - lastOfferTimeRef.current < 3500) {
         return;
       }
@@ -775,18 +784,21 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       try {
         let pc = pcRef.current;
         // If peer connection is missing, closed, failed, or stuck in an invalid signaling state, create a fresh one!
-        if (!pc || forceNew || pc.connectionState === 'closed' || pc.connectionState === 'failed' || pc.signalingState !== 'stable') {
+        if (!pc || forceNew || pc.connectionState === 'closed' || pc.connectionState === 'failed' || pc.connectionState === 'disconnected' || pc.signalingState !== 'stable') {
           pc = createInspectConnection();
         }
 
         console.log(`[Dashboard] Broadcasting webrtc_offer to ${targetId} on ${currentChannelNameRef.current}...`);
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
+
+        const offerId = `off_${now}_${Math.random().toString(36).substring(2, 7)}`;
         await channelRef.current.send({
           type: 'broadcast',
           event: 'webrtc_offer',
           payload: {
             offer: { type: offer.type, sdp: offer.sdp },
+            offerId,
             senderId: userId,
             targetId,
             timestamp: now
@@ -891,7 +903,6 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     }
 
     // Initialize fresh connection and send offer
-    createInspectConnection();
     await sendOffer(true);
 
     // Continuous auto-reconnect polling while inspecting this device:
@@ -902,7 +913,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     autoReconnectTimerRef.current = setInterval(() => {
       if (currentTargetIdRef.current === targetId && !isConnectedRef.current && channelRef.current && isSubscribedRef.current) {
         const isConnecting = pcRef.current && (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking');
-        if (!isConnecting) {
+        const isWaitingAnswer = pcRef.current && pcRef.current.signalingState === 'have-local-offer' && (Date.now() - lastOfferTimeRef.current < 10000);
+        if (!isConnecting && !isWaitingAnswer) {
           console.log(`[Dashboard] Auto-reconnect poll for ${targetId}...`);
           sendOffer();
         }
