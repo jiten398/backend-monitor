@@ -12,6 +12,49 @@ export interface GalleryFile {
   creationTime?: number;
 }
 
+export interface DownloadedMedia {
+  id: string;
+  data: string; // data URI
+  rawBase64?: string; // clean Base64 payload
+  blobUrl?: string; // Seekable HTML5 blob: URL for video playback and instant download
+  type: 'video' | 'image';
+  name: string;
+}
+
+/**
+ * Safely converts Base64 data (with or without data URI header) into a Blob
+ * using 512KB slices to prevent memory spikes or call-stack overflow.
+ */
+export function base64ToBlob(base64Data: string, mimeType = 'video/mp4'): Blob {
+  let clean = base64Data;
+  if (clean.startsWith('data:')) {
+    const comma = clean.indexOf(',');
+    if (comma !== -1) {
+      clean = clean.substring(comma + 1);
+    }
+  }
+  clean = clean.replace(/\s+/g, '');
+
+  while (clean.length % 4 !== 0) {
+    clean += '=';
+  }
+
+  const byteCharacters = window.atob(clean);
+  const sliceSize = 1024 * 512; // 512KB slices
+  const byteArrays: BlobPart[] = [];
+
+  for (let offset = 0; offset < byteCharacters.length; offset += sliceSize) {
+    const slice = byteCharacters.slice(offset, offset + sliceSize);
+    const byteNumbers = new Uint8Array(slice.length);
+    for (let i = 0; i < slice.length; i++) {
+      byteNumbers[i] = slice.charCodeAt(i);
+    }
+    byteArrays.push(byteNumbers.buffer);
+  }
+
+  return new Blob(byteArrays, { type: mimeType });
+}
+
 
 
 interface WebRTCHookParams {
@@ -34,7 +77,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const [localGallery, setLocalGallery] = useState<GalleryFile[]>([]);
   const [remoteGallery, setRemoteGallery] = useState<GalleryFile[]>([]);
   const [remoteVideos, setRemoteVideos] = useState<GalleryFile[]>([]);
-  const [downloadedMedia, setDownloadedMedia] = useState<{ id: string; data: string; type: 'video' | 'image'; name: string } | null>(null);
+  const [downloadedMedia, setDownloadedMedia] = useState<DownloadedMedia | null>(null);
+  const [transferError, setTransferError] = useState<{ id: string; error: string } | null>(null);
   // File download tracking
   const [downloadProgress, setDownloadProgress] = useState<{ [fileId: string]: number }>({});
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -301,6 +345,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     setRemoteGallery([]);
     setRemoteVideos([]);
     setDownloadedMedia(null);
+    setTransferError(null);
     setDownloadProgress({});
     setInspectingTarget(null);
     currentTargetIdRef.current = '';
@@ -408,16 +453,40 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
               }
               
               const isVideo = msg.isVideo || fullBase64.startsWith('data:video');
-              const mediaObj = {
+              const filename = msg.filename || (isVideo ? `video_${id}.mp4` : `photo_${id}.jpg`);
+
+              // Clean base64 and dataUri separation
+              let rawBase64 = fullBase64;
+              let dataUri = fullBase64;
+              if (fullBase64.startsWith('data:')) {
+                const commaIdx = fullBase64.indexOf(',');
+                rawBase64 = fullBase64.substring(commaIdx + 1);
+              } else {
+                dataUri = isVideo ? `data:video/mp4;base64,${fullBase64}` : `data:image/jpeg;base64,${fullBase64}`;
+              }
+
+              // Create HTML5-compatible Blob & Object URL for instant streaming, decoding & downloading
+              let blobUrl: string | undefined = undefined;
+              try {
+                const mimeType = isVideo ? 'video/mp4' : 'image/jpeg';
+                const blob = base64ToBlob(rawBase64, mimeType);
+                blobUrl = URL.createObjectURL(blob);
+              } catch (blobErr) {
+                console.warn('[Dashboard] base64ToBlob error:', blobErr);
+              }
+
+              const mediaObj: DownloadedMedia = {
                 id,
-                data: fullBase64,
+                data: dataUri,
+                rawBase64,
+                blobUrl,
                 type: (isVideo ? 'video' : 'image') as 'video' | 'image',
-                name: msg.filename || (isVideo ? `video_${id}.mp4` : `photo_${id}.jpg`)
+                name: filename
               };
 
               setDownloadedMedia(mediaObj);
               if (!isVideo) {
-                setLightboxImage(fullBase64);
+                setLightboxImage(blobUrl || dataUri);
               }
 
               delete chunksBufferRef.current[id];
@@ -442,13 +511,13 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
           case 'FILE_ERROR': {
             const { id, error } = msg;
             console.warn(`Error pulling remote file ${id}:`, error);
+            setTransferError({ id, error: error || 'Device file read error' });
             delete chunksBufferRef.current[id];
             setDownloadProgress(prev => {
               const next = { ...prev };
               delete next[id];
               return next;
             });
-            alert(`Could not load media: ${error || 'Device file read error'}`);
             break;
           }
         }
@@ -996,6 +1065,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     remoteVideos,
     downloadedMedia,
     setDownloadedMedia,
+    transferError,
+    setTransferError,
     downloadProgress,
     lightboxImage,
     setLightboxImage,

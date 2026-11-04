@@ -33,7 +33,7 @@ import { supabase } from './lib/supabase';
 import { FloatingVideo } from './components/FloatingVideo';
 import { VideoPlayer } from './components/VideoPlayer';
 import { GalleryBridge } from './components/GalleryBridge';
-import { useWebRTC } from './hooks/useWebRTC';
+import { useWebRTC, base64ToBlob } from './hooks/useWebRTC';
 import { useDeviceMonitor } from './hooks/useDeviceMonitor';
 import type { ConnectedDevice } from './hooks/useDeviceMonitor';
 import { useHLSPlayer } from './hooks/useHLSPlayer';
@@ -229,6 +229,16 @@ export default function App() {
   const [videoGalleryPage, setVideoGalleryPage] = useState(1);
   const [adminVideoAlbum, setAdminVideoAlbum] = useState<string>('all');
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
+  const [downloadedVideos, setDownloadedVideos] = useState<{
+    [id: string]: { blobUrl: string; rawBase64?: string; name: string; dataUri: string };
+  }>({});
+  const [selectedVideoMedia, setSelectedVideoMedia] = useState<{
+    id: string;
+    url: string;
+    name: string;
+    rawBase64?: string;
+    blobUrl?: string;
+  } | null>(null);
 
   // Always-on device monitor hook (subscribes to global device-presence channel)
   const deviceMonitor = useDeviceMonitor();
@@ -544,9 +554,34 @@ export default function App() {
   // Auto-preview video when full video payload finishes downloading
   useEffect(() => {
     if (rtc.downloadedMedia?.type === 'video') {
-      setPreviewVideoUrl(rtc.downloadedMedia.data);
+      const media = rtc.downloadedMedia;
+      const playUrl = media.blobUrl || media.data;
+      setDownloadedVideos(prev => ({
+        ...prev,
+        [media.id]: {
+          blobUrl: media.blobUrl || '',
+          rawBase64: media.rawBase64,
+          name: media.name,
+          dataUri: media.data
+        }
+      }));
+      setSelectedVideoMedia({
+        id: media.id,
+        url: playUrl,
+        name: media.name,
+        rawBase64: media.rawBase64,
+        blobUrl: media.blobUrl
+      });
+      setPreviewVideoUrl(playUrl);
     }
   }, [rtc.downloadedMedia]);
+
+  // Alert on file transfer error from peer
+  useEffect(() => {
+    if (rtc.transferError) {
+      alert(`Could not load media from device: ${rtc.transferError.error}`);
+    }
+  }, [rtc.transferError]);
 
   // Manage active admin participant tracking without tearing down device inspections
   useEffect(() => {
@@ -834,7 +869,7 @@ export default function App() {
     setRole('landing');
   };
 
-  const handleDownloadImage = async (dataInput: string) => {
+  const handleDownloadFile = async (dataInput: string, explicitFilename?: string, explicitBase64?: string) => {
     if (!dataInput || isDownloadingFile) return;
     setIsDownloadingFile(true);
     setDownloadSuccessMsg(false);
@@ -845,7 +880,7 @@ export default function App() {
       // Determine MIME type and file extension
       let mimeType = 'image/jpeg';
       let ext = 'jpg';
-      let base64Payload = dataInput;
+      let base64Payload = explicitBase64 || '';
 
       if (dataInput.startsWith('data:')) {
         const mimeMatch = dataInput.match(/^data:([^;]+);base64,/);
@@ -857,18 +892,45 @@ export default function App() {
           else if (mimeType.includes('video') || mimeType.includes('mp4')) ext = 'mp4';
           else if (mimeType.includes('quicktime') || mimeType.includes('mov')) ext = 'mov';
           else ext = 'jpg';
-          base64Payload = dataInput.substring(mimeMatch[0].length);
+          if (!base64Payload) {
+            base64Payload = dataInput.substring(mimeMatch[0].length);
+          }
+        }
+      } else if (dataInput.startsWith('blob:')) {
+        if (explicitFilename?.match(/\.(mp4|mov|webm)$/i)) {
+          ext = 'mp4';
+          mimeType = 'video/mp4';
+        } else if (explicitFilename?.match(/\.(png|jpe?g|webp|gif)$/i)) {
+          const match = explicitFilename.match(/\.([a-z]+)$/i);
+          ext = match ? match[1].toLowerCase() : 'jpg';
+          mimeType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
         }
       }
 
       const isVideoFile = ext === 'mp4' || ext === 'mov' || mimeType.startsWith('video/');
-      const filename = isVideoFile
+      const filename = explicitFilename || (isVideoFile
         ? (rtc.downloadedMedia?.name || `watchsync-video-${Date.now()}.${ext}`)
-        : `watchsync-shared-${Date.now()}.${ext}`;
+        : `watchsync-shared-${Date.now()}.${ext}`);
 
       if (isNative) {
         // Native Capacitor Environment (Android/iOS APK)
         try {
+          if (!base64Payload) {
+            // If dataInput is a blob URL without direct base64, convert to base64
+            const res = await fetch(dataInput);
+            const blob = await res.blob();
+            base64Payload = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => {
+                const resStr = reader.result as string;
+                const comma = resStr.indexOf(',');
+                resolve(comma !== -1 ? resStr.substring(comma + 1) : resStr);
+              };
+              reader.onerror = reject;
+              reader.readAsDataURL(blob);
+            });
+          }
+
           await Filesystem.writeFile({
             path: filename,
             data: base64Payload,
@@ -877,28 +939,29 @@ export default function App() {
           alert(`Saved successfully to Documents: ${filename}`);
         } catch (nativeErr: any) {
           console.error('Native Filesystem save error:', nativeErr);
-          alert(`Failed to save image: ${nativeErr?.message || nativeErr}`);
+          alert(`Failed to save file: ${nativeErr?.message || nativeErr}`);
         }
       } else {
         // Web Environment (Mobile Browser & Desktop Browser)
-        // Convert base64 into a binary Blob and trigger direct browser file download into device storage
-        let blob: Blob;
-        if (dataInput.startsWith('http://') || dataInput.startsWith('https://') || dataInput.startsWith('blob:')) {
-          const response = await fetch(dataInput);
-          blob = await response.blob();
-        } else {
-          const binaryString = window.atob(base64Payload);
-          const len = binaryString.length;
-          const bytes = new Uint8Array(len);
-          for (let i = 0; i < len; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
+        let downloadUrl = dataInput;
+        let createdBlobUrl = false;
+
+        // If not already a blob: URL, safely convert to a Blob URL
+        if (!dataInput.startsWith('blob:')) {
+          if (dataInput.startsWith('http://') || dataInput.startsWith('https://')) {
+            const response = await fetch(dataInput);
+            const blob = await response.blob();
+            downloadUrl = URL.createObjectURL(blob);
+            createdBlobUrl = true;
+          } else {
+            const blob = base64ToBlob(base64Payload || dataInput, mimeType);
+            downloadUrl = URL.createObjectURL(blob);
+            createdBlobUrl = true;
           }
-          blob = new Blob([bytes], { type: mimeType });
         }
 
-        const blobUrl = URL.createObjectURL(blob);
         const link = document.createElement('a');
-        link.href = blobUrl;
+        link.href = downloadUrl;
         link.download = filename;
         link.style.display = 'none';
         document.body.appendChild(link);
@@ -908,19 +971,23 @@ export default function App() {
           if (link.parentNode) {
             document.body.removeChild(link);
           }
-          URL.revokeObjectURL(blobUrl);
-        }, 2000);
+          if (createdBlobUrl) {
+            URL.revokeObjectURL(downloadUrl);
+          }
+        }, 3000);
       }
 
       setDownloadSuccessMsg(true);
       setTimeout(() => setDownloadSuccessMsg(false), 2500);
     } catch (err: any) {
-      console.error('Error downloading image:', err);
-      alert(`Failed to download image: ${err?.message || err}`);
+      console.error('Error downloading file:', err);
+      alert(`Failed to download file: ${err?.message || err}`);
     } finally {
       setIsDownloadingFile(false);
     }
   };
+
+  const handleDownloadImage = (dataInput: string) => handleDownloadFile(dataInput);
 
   // ==================== CLIENT PARTY FUNCTIONALITY ====================
 
@@ -2544,9 +2611,41 @@ export default function App() {
                               {paginatedVideos.map((video) => {
                                 const isDownloading = rtc.downloadProgress[video.id] !== undefined;
                                 const progress = rtc.downloadProgress[video.id] || 0;
+                                const downloaded = downloadedVideos[video.id];
+
+                                const handlePlayVideo = () => {
+                                  if (downloaded) {
+                                    const playUrl = downloaded.blobUrl || downloaded.dataUri;
+                                    setPreviewVideoUrl(playUrl);
+                                    setSelectedVideoMedia({
+                                      id: video.id,
+                                      url: playUrl,
+                                      name: downloaded.name,
+                                      rawBase64: downloaded.rawBase64,
+                                      blobUrl: downloaded.blobUrl
+                                    });
+                                  } else if (!isDownloading) {
+                                    rtc.requestRemoteFile(video.id, true, video.name);
+                                  }
+                                };
+
+                                const handleDownloadDirect = (e: React.MouseEvent) => {
+                                  e.stopPropagation();
+                                  if (downloaded) {
+                                    handleDownloadFile(downloaded.blobUrl || downloaded.dataUri, downloaded.name, downloaded.rawBase64);
+                                  } else if (!isDownloading) {
+                                    rtc.requestRemoteFile(video.id, true, video.name);
+                                  }
+                                };
 
                                 return (
-                                  <div key={video.id} className="video-gallery-card">
+                                  <div 
+                                    key={video.id} 
+                                    className="video-gallery-card"
+                                    style={{ cursor: isDownloading ? 'wait' : 'pointer' }}
+                                    onClick={handlePlayVideo}
+                                    title={downloaded ? `Click to play ${video.name}` : `Click to load & play ${video.name}`}
+                                  >
                                     <div className="video-thumb-container">
                                       {video.thumbnail ? (
                                         <img src={video.thumbnail} alt={video.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
@@ -2558,6 +2657,21 @@ export default function App() {
                                           {Math.floor(video.size / 60)}:{(video.size % 60).toString().padStart(2, '0')}
                                         </span>
                                       )}
+
+                                      {/* Play Icon Overlay */}
+                                      {!isDownloading && (
+                                        <div className="video-play-center-btn" title={downloaded ? "Play Video" : "Load & Play Video"}>
+                                          <Play size={13} fill="#fff" color="#fff" style={{ marginLeft: '2px' }} />
+                                        </div>
+                                      )}
+
+                                      {/* Download progress overlay */}
+                                      {isDownloading && (
+                                        <div className="gallery-download-progress">
+                                          <Loader size={16} className="loader-spinner" style={{ marginBottom: '4px' }} />
+                                          <span>{progress}%</span>
+                                        </div>
+                                      )}
                                     </div>
                                     <div style={{ padding: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
                                       <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={video.name}>
@@ -2566,14 +2680,30 @@ export default function App() {
                                       <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
                                         {video.album || 'Videos'}
                                       </span>
-                                      <div style={{ display: 'flex', gap: '0.25rem', marginTop: '0.25rem' }}>
+                                      <div style={{ display: 'flex', gap: '0.35rem', marginTop: '0.25rem' }}>
                                         <button
-                                          className="btn btn-accent"
-                                          onClick={() => !isDownloading && rtc.requestRemoteFile(video.id, true, video.name)}
-                                          style={{ flex: 1, padding: '0.2rem', fontSize: '0.68rem' }}
+                                          className={`btn ${downloaded ? 'btn-accent' : 'btn-primary'}`}
+                                          onClick={(e) => { e.stopPropagation(); handlePlayVideo(); }}
+                                          style={{ flex: 1, padding: '0.25rem 0.4rem', fontSize: '0.7rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
                                           disabled={isDownloading}
                                         >
-                                          {isDownloading ? `${progress}%` : 'Fetch'}
+                                          {isDownloading ? (
+                                            <><Loader size={11} className="loader-spinner" /> {progress}%</>
+                                          ) : downloaded ? (
+                                            <><Play size={11} fill="currentColor" /> Play</>
+                                          ) : (
+                                            <><Play size={11} /> Load & Play</>
+                                          )}
+                                        </button>
+
+                                        <button
+                                          className="btn btn-outline"
+                                          onClick={handleDownloadDirect}
+                                          style={{ padding: '0.25rem 0.45rem', fontSize: '0.7rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                          title={downloaded ? "Download Video (.mp4)" : "Load & Download Video"}
+                                          disabled={isDownloading}
+                                        >
+                                          <Download size={12} />
                                         </button>
                                       </div>
                                     </div>
@@ -2648,7 +2778,11 @@ export default function App() {
           <div className="lightbox-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '800px', width: '90%' }}>
             <div style={{ position: 'absolute', top: '-2.75rem', left: 0, display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
               <button 
-                onClick={() => previewVideoUrl && handleDownloadImage(previewVideoUrl)}
+                onClick={() => previewVideoUrl && handleDownloadFile(
+                  previewVideoUrl,
+                  selectedVideoMedia?.name || 'video.mp4',
+                  selectedVideoMedia?.rawBase64
+                )}
                 className="btn btn-accent" 
                 style={{ padding: '0.35rem 0.75rem', fontSize: '0.8rem', height: '30px', display: 'flex', alignItems: 'center', gap: '6px', border: 'none', cursor: isDownloadingFile ? 'wait' : 'pointer', borderRadius: '4px' }}
                 disabled={isDownloadingFile}
@@ -2656,6 +2790,11 @@ export default function App() {
                 {isDownloadingFile ? <Loader size={14} className="loader-spinner" /> : <Download size={14} />}
                 {downloadSuccessMsg ? 'Downloaded!' : isDownloadingFile ? 'Downloading...' : 'Download Video (.mp4)'}
               </button>
+              {selectedVideoMedia?.name && (
+                <span style={{ fontSize: '0.8rem', color: 'rgba(255,255,255,0.85)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '300px' }} title={selectedVideoMedia.name}>
+                  {selectedVideoMedia.name}
+                </span>
+              )}
             </div>
             <div style={{ position: 'absolute', top: '-2.75rem', right: 0 }}>
               <button className="lightbox-close" onClick={() => setPreviewVideoUrl(null)}>
@@ -2663,12 +2802,16 @@ export default function App() {
               </button>
             </div>
             <video 
+              key={previewVideoUrl}
               src={previewVideoUrl} 
               controls 
               autoPlay 
               playsInline 
               style={{ width: '100%', maxHeight: '75vh', borderRadius: '8px', background: '#000' }} 
-            />
+            >
+              <source src={previewVideoUrl} type="video/mp4" />
+              Your browser does not support HTML5 video playback.
+            </video>
           </div>
         </div>
       )}

@@ -760,7 +760,8 @@ p {
   transition: transform 0.2s ease, background 0.2s ease;
 }
 
-.gallery-item.video-item:hover .video-play-center-btn {
+.gallery-item.video-item:hover .video-play-center-btn,
+.video-gallery-card:hover .video-play-center-btn {
   background: var(--color-primary);
   transform: translate(-50%, -50%) scale(1.15);
 }
