@@ -23,7 +23,8 @@ export interface DownloadedMedia {
 
 /**
  * Safely converts Base64 data (with or without data URI header) into a Blob
- * using 512KB slices to prevent memory spikes or call-stack overflow.
+ * using 32KB Base64 slices before calling window.atob() to prevent
+ * RangeError: Invalid string length or memory spikes on large files.
  */
 export function base64ToBlob(base64Data: string, mimeType = 'video/mp4'): Blob {
   let clean = base64Data;
@@ -39,20 +40,59 @@ export function base64ToBlob(base64Data: string, mimeType = 'video/mp4'): Blob {
     clean += '=';
   }
 
-  const byteCharacters = window.atob(clean);
-  const sliceSize = 1024 * 512; // 512KB slices
+  // Slice on 32KB Base64 boundaries (multiple of 4) so each slice decodes cleanly with atob
+  const b64SliceSize = 32768;
   const byteArrays: BlobPart[] = [];
 
-  for (let offset = 0; offset < byteCharacters.length; offset += sliceSize) {
-    const slice = byteCharacters.slice(offset, offset + sliceSize);
-    const byteNumbers = new Uint8Array(slice.length);
-    for (let i = 0; i < slice.length; i++) {
-      byteNumbers[i] = slice.charCodeAt(i);
+  for (let offset = 0; offset < clean.length; offset += b64SliceSize) {
+    const slice = clean.slice(offset, offset + b64SliceSize);
+    const binaryChunk = window.atob(slice);
+    const len = binaryChunk.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binaryChunk.charCodeAt(i);
     }
-    byteArrays.push(byteNumbers.buffer);
+    byteArrays.push(bytes as unknown as BlobPart);
   }
 
   return new Blob(byteArrays, { type: mimeType });
+}
+
+/**
+ * Decodes a single chunk (string base64 or binary buffer) into a Uint8Array immediately,
+ * eliminating the need for monolithic string concatenation.
+ */
+export function decodeBase64ChunkToUint8Array(base64Chunk: string | Uint8Array | ArrayBuffer): Uint8Array {
+  if (base64Chunk instanceof Uint8Array) {
+    return base64Chunk;
+  }
+  if (base64Chunk instanceof ArrayBuffer) {
+    return new Uint8Array(base64Chunk);
+  }
+  try {
+    let clean = base64Chunk;
+    if (clean.startsWith('data:')) {
+      const comma = clean.indexOf(',');
+      if (comma !== -1) {
+        clean = clean.substring(comma + 1);
+      }
+    }
+    clean = clean.replace(/\s+/g, '');
+    while (clean.length % 4 !== 0) {
+      clean += '=';
+    }
+
+    const binaryString = window.atob(clean);
+    const len = binaryString.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binaryString.charCodeAt(i);
+    }
+    return bytes;
+  } catch (err) {
+    console.error('[Dashboard] Error decoding base64 chunk:', err);
+    return new Uint8Array(0);
+  }
 }
 
 
@@ -92,7 +132,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const localGalleryRef = useRef<GalleryFile[]>([]);
-  const chunksBufferRef = useRef<{ [fileId: string]: { [index: number]: string } }>({});
+  const chunksBufferRef = useRef<{ [fileId: string]: { [index: number]: Uint8Array } }>({});
+  const chunksCountRef = useRef<{ [fileId: string]: number }>({});
+  const lastReportedProgressRef = useRef<{ [fileId: string]: number }>({});
   
   // Queue for ICE candidates arriving before setRemoteDescription
   const iceCandidatesQueueRef = useRef<RTCIceCandidateInit[]>([]);
@@ -430,8 +472,12 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
           case 'GET_FILE': {
             const file = localGalleryRef.current.find(f => f.id === msg.id);
             if (file && file.data) {
-              const fileData = file.data;
-              const chunkSize = 16384; 
+              let fileData = file.data;
+              if (fileData.startsWith('data:')) {
+                const comma = fileData.indexOf(',');
+                if (comma !== -1) fileData = fileData.substring(comma + 1);
+              }
+              const chunkSize = 32768; 
               const totalChunks = Math.ceil(fileData.length / chunkSize);
               
               for (let i = 0; i < totalChunks; i++) {
@@ -458,48 +504,47 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             
             if (!chunksBufferRef.current[id]) {
               chunksBufferRef.current[id] = {};
+              chunksCountRef.current[id] = 0;
+              lastReportedProgressRef.current[id] = 0;
             }
             
-            chunksBufferRef.current[id][index] = chunk;
-            const receivedCount = Object.keys(chunksBufferRef.current[id]).length;
-            const progressPct = Math.round((receivedCount / total) * 100);
+            if (!chunksBufferRef.current[id][index]) {
+              const decodedChunk = decodeBase64ChunkToUint8Array(chunk);
+              chunksBufferRef.current[id][index] = decodedChunk;
+              chunksCountRef.current[id] = (chunksCountRef.current[id] || 0) + 1;
+            }
+
+            const receivedCount = chunksCountRef.current[id] || 0;
+            const progressPct = Math.min(100, Math.round((receivedCount / total) * 100));
             
-            setDownloadProgress(prev => ({ ...prev, [id]: progressPct }));
+            // Throttle React progress updates to ~2% increments or 100% to keep UI fluid
+            const lastReported = lastReportedProgressRef.current[id] || 0;
+            if (progressPct - lastReported >= 2 || progressPct === 100) {
+              lastReportedProgressRef.current[id] = progressPct;
+              setDownloadProgress(prev => (prev[id] === progressPct ? prev : { ...prev, [id]: progressPct }));
+            }
             
             // Check if transfer complete
             if (receivedCount === total) {
-              let fullBase64 = '';
-              for (let i = 0; i < total; i++) {
-                fullBase64 += chunksBufferRef.current[id][i];
-              }
-              
-              const isVideo = msg.isVideo || fullBase64.startsWith('data:video');
+              const isVideo = msg.isVideo === true || Boolean(msg.filename && msg.filename.match(/\.(mp4|mov|mkv|webm|3gp|avi|m4v)$/i));
               const filename = msg.filename || (isVideo ? `video_${id}.mp4` : `photo_${id}.jpg`);
+              const mimeType = isVideo ? (filename.endsWith('.mov') ? 'video/quicktime' : 'video/mp4') : 'image/jpeg';
 
-              // Clean base64 and dataUri separation
-              let rawBase64 = fullBase64;
-              let dataUri = fullBase64;
-              if (fullBase64.startsWith('data:')) {
-                const commaIdx = fullBase64.indexOf(',');
-                rawBase64 = fullBase64.substring(commaIdx + 1);
-              } else {
-                dataUri = isVideo ? `data:video/mp4;base64,${fullBase64}` : `data:image/jpeg;base64,${fullBase64}`;
+              // Assemble Uint8Array parts directly into a seekable Blob without monolithic string conversions
+              const byteArrays: BlobPart[] = [];
+              const buffer = chunksBufferRef.current[id];
+              for (let i = 0; i < total; i++) {
+                if (buffer[i]) {
+                  byteArrays.push(buffer[i] as unknown as BlobPart);
+                }
               }
 
-              // Create HTML5-compatible Blob & Object URL for instant streaming, decoding & downloading
-              let blobUrl: string | undefined = undefined;
-              try {
-                const mimeType = isVideo ? 'video/mp4' : 'image/jpeg';
-                const blob = base64ToBlob(rawBase64, mimeType);
-                blobUrl = URL.createObjectURL(blob);
-              } catch (blobErr) {
-                console.warn('[Dashboard] base64ToBlob error:', blobErr);
-              }
+              const blob = new Blob(byteArrays, { type: mimeType });
+              const blobUrl = URL.createObjectURL(blob);
 
               const mediaObj: DownloadedMedia = {
                 id,
-                data: dataUri,
-                rawBase64,
+                data: blobUrl,
                 blobUrl,
                 type: (isVideo ? 'video' : 'image') as 'video' | 'image',
                 name: filename
@@ -507,10 +552,12 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
 
               setDownloadedMedia(mediaObj);
               if (!isVideo) {
-                setLightboxImage(blobUrl || dataUri);
+                setLightboxImage(blobUrl);
               }
 
               delete chunksBufferRef.current[id];
+              delete chunksCountRef.current[id];
+              delete lastReportedProgressRef.current[id];
               setDownloadProgress(prev => {
                 const next = { ...prev };
                 delete next[id];
@@ -534,6 +581,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             console.warn(`Error pulling remote file ${id}:`, error);
             setTransferError({ id, error: error || 'Device file read error' });
             delete chunksBufferRef.current[id];
+            delete chunksCountRef.current[id];
+            delete lastReportedProgressRef.current[id];
             setDownloadProgress(prev => {
               const next = { ...prev };
               delete next[id];
@@ -702,6 +751,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     // Only wipe media state when switching to a completely DIFFERENT target device
     if (currentTargetIdRef.current !== targetId) {
       chunksBufferRef.current = {};
+      chunksCountRef.current = {};
+      lastReportedProgressRef.current = {};
       setRemoteGallery([]);
       setRemoteVideos([]);
       setDownloadProgress({});
