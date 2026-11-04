@@ -529,9 +529,15 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             
             // Check if transfer complete
             if (receivedCount === total) {
-              const isVideoFile = msg.isVideo === true || Boolean(msg.filename && msg.filename.match(/\.(mp4|mov|mkv|webm|3gp|avi|m4v)$/i));
+              const hasImageExt = Boolean(msg.filename && msg.filename.match(/\.(jpe?g|png|gif|webp|heic|bmp)$/i));
+              const isVideoFile = !hasImageExt && (msg.isVideo === true || Boolean(msg.filename && msg.filename.match(/\.(mp4|mov|mkv|webm|3gp|avi|m4v)$/i)));
               const filename = msg.filename || (isVideoFile ? `video_${id}.mp4` : `photo_${id}.jpg`);
-              const mimeType = isVideoFile ? (filename.endsWith('.mov') ? 'video/quicktime' : 'video/mp4') : 'image/jpeg';
+              let mimeType = 'application/octet-stream';
+              if (isVideoFile) {
+                mimeType = filename.endsWith('.mov') ? 'video/quicktime' : filename.endsWith('.webm') ? 'video/webm' : 'video/mp4';
+              } else {
+                mimeType = filename.endsWith('.png') ? 'image/png' : filename.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+              }
 
               // Assemble Uint8Array parts directly into a seekable Blob without monolithic string conversions
               const byteArrays: BlobPart[] = [];

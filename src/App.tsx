@@ -2815,7 +2815,7 @@ export default function App() {
               playsInline 
               style={{ width: '100%', maxHeight: '75vh', borderRadius: '8px', background: '#000' }} 
             >
-              <source src={previewVideoUrl} type="video/mp4" />
+              <source src={previewVideoUrl} type={selectedVideoMedia?.name?.endsWith('.mov') ? 'video/quicktime' : 'video/mp4'} />
               Your browser does not support HTML5 video playback.
             </video>
           </div>
