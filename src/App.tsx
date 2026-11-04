@@ -2455,7 +2455,7 @@ export default function App() {
                                   <div
                                     key={file.id}
                                     className="gallery-item"
-                                    onClick={() => !isDownloading && rtc.requestRemoteFile(file.id, false, file.name)}
+                                    onClick={() => !isDownloading && rtc.requestRemoteFile(file.id, file.type === 'video' || Boolean(file.name?.match(/\.(mp4|mov|mkv|webm|3gp|avi|m4v)$/i)), file.name)}
                                     title={`${file.name} • ${file.album || 'Photos'}`}
                                   >
                                     {file.thumbnail ? (

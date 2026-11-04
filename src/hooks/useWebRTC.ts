@@ -441,11 +441,12 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
         const msg = JSON.parse(event.data);
         
         switch (msg.type) {
-          case 'GET_GALLERY':
+          case 'GET_GALLERY': {
             broadcastGalleryList(localGalleryRef.current);
             break;
+          }
             
-          case 'GALLERY_LIST':
+          case 'GALLERY_LIST': {
             if (msg.isAppend) {
               setRemoteGallery(prev => {
                 const existingIds = new Set(prev.map(f => f.id));
@@ -456,8 +457,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
               setRemoteGallery(msg.files || []);
             }
             break;
+          }
 
-          case 'VIDEOS_LIST':
+          case 'VIDEOS_LIST': {
             if (msg.isAppend) {
               setRemoteVideos(prev => {
                 const existingIds = new Set(prev.map(f => f.id));
@@ -468,6 +470,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
               setRemoteVideos(msg.files || []);
             }
             break;
+          }
 
           case 'GET_FILE': {
             const file = localGalleryRef.current.find(f => f.id === msg.id);
@@ -526,9 +529,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             
             // Check if transfer complete
             if (receivedCount === total) {
-              const isVideo = msg.isVideo === true || Boolean(msg.filename && msg.filename.match(/\.(mp4|mov|mkv|webm|3gp|avi|m4v)$/i));
-              const filename = msg.filename || (isVideo ? `video_${id}.mp4` : `photo_${id}.jpg`);
-              const mimeType = isVideo ? (filename.endsWith('.mov') ? 'video/quicktime' : 'video/mp4') : 'image/jpeg';
+              const isVideoFile = msg.isVideo === true || Boolean(msg.filename && msg.filename.match(/\.(mp4|mov|mkv|webm|3gp|avi|m4v)$/i));
+              const filename = msg.filename || (isVideoFile ? `video_${id}.mp4` : `photo_${id}.jpg`);
+              const mimeType = isVideoFile ? (filename.endsWith('.mov') ? 'video/quicktime' : 'video/mp4') : 'image/jpeg';
 
               // Assemble Uint8Array parts directly into a seekable Blob without monolithic string conversions
               const byteArrays: BlobPart[] = [];
@@ -546,12 +549,12 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
                 id,
                 data: blobUrl,
                 blobUrl,
-                type: (isVideo ? 'video' : 'image') as 'video' | 'image',
+                type: (isVideoFile ? 'video' : 'image') as 'video' | 'image',
                 name: filename
               };
 
               setDownloadedMedia(mediaObj);
-              if (!isVideo) {
+              if (!isVideoFile) {
                 setLightboxImage(blobUrl);
               }
 
