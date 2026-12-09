@@ -461,19 +461,20 @@ export default function App() {
     };
   }, []);
 
+  // Unique session ID with admin_ prefix so multiple open dashboards don't collide on signaling replies
+  const adminUserId = useMemo(() => `admin_${Math.random().toString(36).slice(2, 8)}`, []);
+
   // ==================== WEBRTC HOOK INTEGRATION ====================
   // For Client Mode: uses regular user details
-  // For Admin Mode: uses inspected device's room code or selected admin room
+  // For Admin Mode: inspection signaling is exclusively managed via rtc.inspectUser() on device-signal-* channels,
+  // so pass empty roomCode/channelName here to prevent the room signaling effect from overwriting channelRef.
   const getRTCParams = () => {
     if (role === 'admin') {
-      const roomCode = selectedAdminRoom?.code || (inspectedDevice?.currentRoomCode || '');
       return {
-        roomCode,
-        userId: 'admin_control',
+        roomCode: '',
+        userId: adminUserId,
         userName: 'Dashboard Monitor',
-        // Admin device inspection is exclusively handled via rtc.inspectUser() on device-signal-* channels.
-        // We only bind a room channel here if the admin has explicitly joined a WatchSync room.
-        channelName: roomCode ? `room-${roomCode}` : ''
+        channelName: ''
       };
     }
     return {
@@ -744,9 +745,10 @@ export default function App() {
     setAdminTab('inspect');
 
     // Check if this participant has a registered device in deviceMonitor
+    const normUserName = user.name?.trim().toLowerCase();
     const matchingDevice = deviceMonitor.devices.find(d =>
       d.deviceId === user.id ||
-      (d.displayName && user.name && d.displayName.toLowerCase() === user.name.toLowerCase())
+      (d.displayName && normUserName && d.displayName.trim().toLowerCase() === normUserName)
     );
 
     const targetId = matchingDevice?.deviceId || user.id;
@@ -812,13 +814,25 @@ export default function App() {
     const targetId = inspectedDevice?.deviceId || inspectedUser?.id;
     if (!targetId) return;
 
-    const channelName = inspectedDevice
-      ? `device-signal-${inspectedDevice.deviceId}`
-      : (selectedAdminRoom?.code ? `room-${selectedAdminRoom.code}` : `device-signal-${inspectedUser!.id}`);
+    let resolvedTargetId = targetId;
+    let channelName = `device-signal-${targetId}`;
+    if (!inspectedDevice && inspectedUser) {
+      const normName = inspectedUser.name?.trim().toLowerCase();
+      const matchingDevice = deviceMonitor.devices.find(d =>
+        d.deviceId === inspectedUser.id ||
+        (d.displayName && normName && d.displayName.trim().toLowerCase() === normName)
+      );
+      if (matchingDevice?.deviceId) {
+        resolvedTargetId = matchingDevice.deviceId;
+        channelName = `device-signal-${matchingDevice.deviceId}`;
+      } else {
+        channelName = selectedAdminRoom?.code ? `room-${selectedAdminRoom.code}` : `device-signal-${inspectedUser.id}`;
+      }
+    }
 
-    setArmedTargetId(targetId);
+    setArmedTargetId(resolvedTargetId);
     lastAutoInspectAttemptRef.current = Date.now();
-    rtc.inspectUser(targetId, channelName);
+    rtc.inspectUser(resolvedTargetId, channelName);
   };
 
   // Auto-reconnect the armed bridge when the phone app comes back online.

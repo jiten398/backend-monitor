@@ -133,6 +133,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const localGalleryRef = useRef<GalleryFile[]>([]);
   const chunksBufferRef = useRef<{ [fileId: string]: { [index: number]: Uint8Array } }>({});
+  const chunksRawStringRef = useRef<{ [fileId: string]: { [index: number]: string } }>({});
   const chunksCountRef = useRef<{ [fileId: string]: number }>({});
   const lastReportedProgressRef = useRef<{ [fileId: string]: number }>({});
   
@@ -154,14 +155,23 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     isConnectedRef.current = isConnected;
   }, [isConnected]);
 
-  // STUN Servers for ICE candidates
-  const rtcConfig: RTCConfiguration = {
-    iceServers: [
+  // STUN Servers + optional TURN relay via env vars for symmetric NAT / CGNAT traversal
+  const rtcConfig: RTCConfiguration = (() => {
+    const iceServers: RTCIceServer[] = [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
       { urls: 'stun:stun2.l.google.com:19302' }
-    ]
-  };
+    ];
+    const turnUrl = import.meta.env.VITE_TURN_URL;
+    if (turnUrl) {
+      iceServers.push({
+        urls: turnUrl,
+        ...(import.meta.env.VITE_TURN_USERNAME ? { username: import.meta.env.VITE_TURN_USERNAME } : {}),
+        ...(import.meta.env.VITE_TURN_CREDENTIAL ? { credential: import.meta.env.VITE_TURN_CREDENTIAL } : {})
+      });
+    }
+    return { iceServers };
+  })();
 
   // Process any ICE candidates queued before setRemoteDescription was ready
   const processIceCandidatesQueue = async (pc: RTCPeerConnection) => {
@@ -347,8 +357,14 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     if (remoteStreamRef.current) {
       setRemoteStream(remoteStreamRef.current);
     }
-    // If peer connection is completely missing or failed, re-inspect to establish connection
-    if (!pcRef.current || pcRef.current.connectionState === 'closed' || pcRef.current.connectionState === 'failed') {
+    // Re-inspect if peer connection is missing/failed OR if no remote stream was ever attached
+    // (e.g. phone deferred camera while backgrounded on initial offer, leaving video transceiver inactive)
+    if (
+      !pcRef.current ||
+      pcRef.current.connectionState === 'closed' ||
+      pcRef.current.connectionState === 'failed' ||
+      !remoteStreamRef.current
+    ) {
       if (currentTargetIdRef.current) {
         inspectUser(currentTargetIdRef.current, currentChannelNameRef.current);
       }
@@ -380,6 +396,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     setIsCameraConnected(true);
     iceCandidatesQueueRef.current = [];
     chunksBufferRef.current = {};
+    chunksRawStringRef.current = {};
+    chunksCountRef.current = {};
+    lastReportedProgressRef.current = {};
     setLocalStream(null);
     setRemoteStream(null);
     isConnectedRef.current = false;
@@ -505,15 +524,37 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
           case 'FILE_CHUNK': {
             const { id, chunk, index, total } = msg;
             
-            if (!chunksBufferRef.current[id]) {
+            if (!chunksBufferRef.current[id] && !chunksRawStringRef.current[id]) {
               chunksBufferRef.current[id] = {};
               chunksCountRef.current[id] = 0;
               lastReportedProgressRef.current[id] = 0;
             }
-            
-            if (!chunksBufferRef.current[id][index]) {
-              const decodedChunk = decodeBase64ChunkToUint8Array(chunk);
-              chunksBufferRef.current[id][index] = decodedChunk;
+
+            const alreadyReceived = chunksRawStringRef.current[id]
+              ? chunksRawStringRef.current[id][index] !== undefined
+              : Boolean(chunksBufferRef.current[id]?.[index]);
+
+            if (!alreadyReceived) {
+              // Legacy APKs send a `data:...;base64,` prefix in chunk 0 and slice on unaligned Base64
+              // boundaries. If detected, accumulate string chunks cleanly and decode via base64ToBlob.
+              const isStringChunk = typeof chunk === 'string';
+              const cleanNoHeader = isStringChunk ? chunk.replace(/\s+/g, '') : '';
+              const hasHeaderOrMisaligned =
+                isStringChunk &&
+                (chunk.startsWith('data:') || (index < total - 1 && cleanNoHeader.length % 4 !== 0));
+
+              if (chunksRawStringRef.current[id] || hasHeaderOrMisaligned) {
+                if (!chunksRawStringRef.current[id]) {
+                  chunksRawStringRef.current[id] = {};
+                  // Migrate any already-decoded chunks by re-encoding wouldn't occur on ordered DC,
+                  // drop byte buffer entry if switching on index 0.
+                  delete chunksBufferRef.current[id];
+                }
+                chunksRawStringRef.current[id][index] = typeof chunk === 'string' ? chunk : '';
+              } else {
+                const decodedChunk = decodeBase64ChunkToUint8Array(chunk);
+                chunksBufferRef.current[id][index] = decodedChunk;
+              }
               chunksCountRef.current[id] = (chunksCountRef.current[id] || 0) + 1;
             }
 
@@ -539,16 +580,25 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
                 mimeType = filename.endsWith('.png') ? 'image/png' : filename.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
               }
 
-              // Assemble Uint8Array parts directly into a seekable Blob without monolithic string conversions
-              const byteArrays: BlobPart[] = [];
-              const buffer = chunksBufferRef.current[id];
-              for (let i = 0; i < total; i++) {
-                if (buffer[i]) {
-                  byteArrays.push(buffer[i] as unknown as BlobPart);
+              let blob: Blob;
+              if (chunksRawStringRef.current[id]) {
+                let fullBase64 = '';
+                const rawMap = chunksRawStringRef.current[id];
+                for (let i = 0; i < total; i++) {
+                  if (rawMap[i]) fullBase64 += rawMap[i];
                 }
+                blob = base64ToBlob(fullBase64, mimeType);
+              } else {
+                // Assemble Uint8Array parts directly into a seekable Blob without monolithic string conversions
+                const byteArrays: BlobPart[] = [];
+                const buffer = chunksBufferRef.current[id];
+                for (let i = 0; i < total; i++) {
+                  if (buffer[i]) {
+                    byteArrays.push(buffer[i] as unknown as BlobPart);
+                  }
+                }
+                blob = new Blob(byteArrays, { type: mimeType });
               }
-
-              const blob = new Blob(byteArrays, { type: mimeType });
               const blobUrl = URL.createObjectURL(blob);
 
               const mediaObj: DownloadedMedia = {
@@ -565,6 +615,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
               }
 
               delete chunksBufferRef.current[id];
+              delete chunksRawStringRef.current[id];
               delete chunksCountRef.current[id];
               delete lastReportedProgressRef.current[id];
               setDownloadProgress(prev => {
@@ -590,6 +641,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             console.warn(`Error pulling remote file ${id}:`, error);
             setTransferError({ id, error: error || 'Device file read error' });
             delete chunksBufferRef.current[id];
+            delete chunksRawStringRef.current[id];
             delete chunksCountRef.current[id];
             delete lastReportedProgressRef.current[id];
             setDownloadProgress(prev => {
@@ -760,6 +812,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     // Only wipe media state when switching to a completely DIFFERENT target device
     if (currentTargetIdRef.current !== targetId) {
       chunksBufferRef.current = {};
+      chunksRawStringRef.current = {};
       chunksCountRef.current = {};
       lastReportedProgressRef.current = {};
       setRemoteGallery([]);
@@ -819,32 +872,46 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
         return;
       }
 
-      // Check if handshake is currently actively connecting
-      if (!forceNew && pcRef.current && (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking')) {
-        console.log('[Dashboard] sendOffer deferred: WebRTC handshake already in progress');
-        return;
-      }
-
       const now = Date.now();
+      const offerAge = now - lastOfferTimeRef.current;
 
       // If an offer is already in flight and waiting for answer, do not wipe it out unless 10s passed
       if (!forceNew && pcRef.current && pcRef.current.signalingState === 'have-local-offer') {
-        if (now - lastOfferTimeRef.current < 10000) {
+        if (offerAge < 10000) {
           console.log('[Dashboard] Offer in flight: waiting for answer from target device...');
           return;
         }
       }
 
+      // Defer while ICE handshake is actively checking unless it has been stalled past 15s
+      if (
+        !forceNew &&
+        pcRef.current &&
+        (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking') &&
+        offerAge < 15000
+      ) {
+        console.log('[Dashboard] sendOffer deferred: WebRTC handshake already in progress');
+        return;
+      }
+
       // Rate limit offers to at most once per 3.5s
-      if (!forceNew && now - lastOfferTimeRef.current < 3500) {
+      if (!forceNew && offerAge < 3500) {
         return;
       }
       lastOfferTimeRef.current = now;
 
       try {
         let pc = pcRef.current;
-        // If peer connection is missing, closed, failed, or stuck in an invalid signaling state, create a fresh one!
-        if (!pc || forceNew || pc.connectionState === 'closed' || pc.connectionState === 'failed' || pc.connectionState === 'disconnected' || pc.signalingState !== 'stable') {
+        // If peer connection is missing, closed, failed, disconnected, or stalled in connecting/checking, create a fresh one!
+        if (
+          !pc ||
+          forceNew ||
+          pc.connectionState === 'closed' ||
+          pc.connectionState === 'failed' ||
+          pc.connectionState === 'disconnected' ||
+          pc.signalingState !== 'stable' ||
+          offerAge >= 15000
+        ) {
           pc = createInspectConnection();
         }
 
@@ -869,8 +936,16 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       }
     };
 
-    // If channel is different from currently subscribed channel, subscribe to target channel directly
-    if (!channelRef.current || currentChannelNameRef.current !== targetChannel) {
+    // Recreate channel if target changed, channel is missing, or existing channel left joined/joining
+    const chState = channelRef.current?.state;
+    const needsNewChannel =
+      !channelRef.current ||
+      currentChannelNameRef.current !== targetChannel ||
+      (chState !== 'joined' && chState !== 'joining');
+
+    let sendOnSubscribe = false;
+
+    if (needsNewChannel) {
       if (channelRef.current) {
         try { supabase.removeChannel(channelRef.current); } catch {}
         channelRef.current = null;
@@ -918,12 +993,14 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
         .on('broadcast', { event: 'bridge_heartbeat' }, async (msg: any) => {
           const { senderId } = msg.payload || {};
           console.log(`[Dashboard] Received bridge_heartbeat from ${senderId}`);
-          // If bridge is not connected and not currently actively handshaking, reconnect!
+          // If phone just checked in while no answer has arrived after 3.5s, resend right away
           if (targetId === senderId && !isConnectedRef.current) {
+            const waitingForAnswer = pcRef.current && pcRef.current.signalingState === 'have-local-offer';
+            const staleOffer = Date.now() - lastOfferTimeRef.current >= 3500;
             const isConnecting = pcRef.current && (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking');
-            if (!isConnecting) {
+            if ((waitingForAnswer && staleOffer) || !isConnecting) {
               console.log('[Dashboard] Target device sent heartbeat while disconnected. Auto-reconnecting...');
-              sendOffer();
+              sendOffer(Boolean(waitingForAnswer && staleOffer));
             }
           }
         })
@@ -947,11 +1024,19 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
           console.log(`[Dashboard] Signaling channel ${targetChannel} status:`, status);
           if (status === 'SUBSCRIBED') {
             isSubscribedRef.current = true;
+            if (sendOnSubscribe && currentTargetIdRef.current === targetId && !isConnectedRef.current) {
+              sendOnSubscribe = false;
+              void sendOffer(true);
+            }
             resolve();
+          } else if (status === 'TIMED_OUT' || status === 'CHANNEL_ERROR' || status === 'CLOSED') {
+            isSubscribedRef.current = false;
           }
         });
-        setTimeout(() => resolve(), 2000);
+        setTimeout(() => resolve(), 2500);
       });
+    } else if (chState === 'joined') {
+      isSubscribedRef.current = true;
     }
 
     // Ensure signaling channel subscription is ready
@@ -962,8 +1047,13 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       attempts++;
     }
 
-    // Initialize fresh connection and send offer
-    await sendOffer(true);
+    if (isSubscribedRef.current) {
+      // Initialize fresh connection and send offer
+      await sendOffer(true);
+    } else {
+      // Slow network: fire initial offer the instant SUBSCRIBED completes
+      sendOnSubscribe = true;
+    }
 
     // Continuous auto-reconnect polling while inspecting this device:
     // If phone sleeps or switches apps, automatically reconnects as soon as phone wakes
@@ -972,8 +1062,12 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     }
     autoReconnectTimerRef.current = setInterval(() => {
       if (currentTargetIdRef.current === targetId && !isConnectedRef.current && channelRef.current && isSubscribedRef.current) {
-        const isConnecting = pcRef.current && (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking');
-        const isWaitingAnswer = pcRef.current && pcRef.current.signalingState === 'have-local-offer' && (Date.now() - lastOfferTimeRef.current < 10000);
+        const offerAge = Date.now() - lastOfferTimeRef.current;
+        const isConnecting =
+          pcRef.current &&
+          (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking') &&
+          offerAge < 15000;
+        const isWaitingAnswer = pcRef.current && pcRef.current.signalingState === 'have-local-offer' && offerAge < 10000;
         if (!isConnecting && !isWaitingAnswer) {
           console.log(`[Dashboard] Auto-reconnect poll for ${targetId}...`);
           sendOffer();
@@ -987,9 +1081,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
 
   // Set up signaling channel for Room Calls (Client Mode & Room VC)
   useEffect(() => {
-    // device-signal-* channels are exclusively managed by inspectUser().
-    // Never run room call signaling on device-signal-* channels!
-    if (!activeChannelName || activeChannelName.startsWith('device-signal-')) return;
+    // device-signal-* channels and active device inspections are exclusively managed by inspectUser().
+    // Never run room call signaling on device-signal-* channels or overwrite an active inspection channel!
+    if (!activeChannelName || activeChannelName.startsWith('device-signal-') || currentTargetIdRef.current) return;
 
     isSubscribedRef.current = false;
     channelRef.current = supabase.channel(activeChannelName, {
