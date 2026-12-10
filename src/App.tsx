@@ -27,7 +27,9 @@ import {
   Smartphone,
   Monitor,
   Globe,
-  Signal
+  Signal,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { FloatingVideo } from './components/FloatingVideo';
@@ -207,6 +209,7 @@ export default function App() {
   const [inspectedUser, setInspectedUser] = useState<Participant | null>(null);
   const [adminInspectTab, setAdminInspectTab] = useState<'camera' | 'gallery' | 'videos'>('camera');
   const adminVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [isInspectAudioMuted, setIsInspectAudioMuted] = useState(true);
   const [roomsPage, setRoomsPage] = useState(1);
   const [galleryPage, setGalleryPage] = useState(1);
   const [adminGalleryAlbum, setAdminGalleryAlbum] = useState<string>('all');
@@ -512,8 +515,8 @@ export default function App() {
   const setAdminVideoElement = useCallback((node: HTMLVideoElement | null) => {
     adminVideoRef.current = node;
     if (node) {
-      node.muted = true;
-      node.defaultMuted = true;
+      node.muted = isInspectAudioMuted;
+      node.defaultMuted = isInspectAudioMuted;
       if (rtc.remoteStream && node.srcObject !== rtc.remoteStream) {
         node.srcObject = rtc.remoteStream;
       }
@@ -521,7 +524,7 @@ export default function App() {
         node.play().catch(e => console.warn('Autoplay error:', e));
       }
     }
-  }, [rtc.remoteStream]);
+  }, [rtc.remoteStream, isInspectAudioMuted]);
 
   // Connect video element for Admin inspection feed when remoteStream updates
   useEffect(() => {
@@ -529,8 +532,8 @@ export default function App() {
     if (!video) return;
 
     if (rtc.remoteStream) {
-      video.muted = true;
-      video.defaultMuted = true;
+      video.muted = isInspectAudioMuted;
+      video.defaultMuted = isInspectAudioMuted;
       if (video.srcObject !== rtc.remoteStream) {
         video.srcObject = rtc.remoteStream;
       }
@@ -538,7 +541,7 @@ export default function App() {
     } else {
       video.srcObject = null;
     }
-  }, [rtc.remoteStream]);
+  }, [rtc.remoteStream, isInspectAudioMuted]);
 
 
 
@@ -1416,6 +1419,20 @@ export default function App() {
   const totalGalleryPages = Math.ceil(filteredAdminGallery.length / galleryPerPage) || 1;
   const paginatedGallery = filteredAdminGallery.slice((galleryPage - 1) * galleryPerPage, galleryPage * galleryPerPage);
 
+  // Auto-fetch next batch of photos when browsing near the end of loaded pages
+  useEffect(() => {
+    if (
+      role === 'admin' &&
+      adminInspectTab === 'gallery' &&
+      rtc.isConnected &&
+      rtc.hasMoreGallery &&
+      !rtc.isLoadingMoreGallery &&
+      galleryPage >= Math.max(1, totalGalleryPages - 1)
+    ) {
+      rtc.loadMoreGallery();
+    }
+  }, [role, adminInspectTab, rtc.isConnected, rtc.hasMoreGallery, rtc.isLoadingMoreGallery, galleryPage, totalGalleryPages, rtc.loadMoreGallery]);
+
   // Group remote videos into albums for Admin Inspector
   const adminVideoAlbums = useMemo(() => {
     const counts: { [album: string]: number } = {};
@@ -2190,6 +2207,16 @@ export default function App() {
                           <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
                             <button
                               className="btn btn-outline"
+                              onClick={() => setIsInspectAudioMuted(prev => !prev)}
+                              style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                              title={isInspectAudioMuted ? 'Unmute target device microphone audio' : 'Mute target device audio'}
+                            >
+                              {isInspectAudioMuted ? <VolumeX size={11} /> : <Volume2 size={11} />}
+                              {isInspectAudioMuted ? 'Unmute Mic' : 'Mute Mic'}
+                            </button>
+
+                            <button
+                              className="btn btn-outline"
                               onClick={() => rtc.sendDeviceCommand({ action: 'flip_camera' })}
                               style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
                               title="Flip target camera between front and rear"
@@ -2325,10 +2352,10 @@ export default function App() {
                                   ref={setAdminVideoElement}
                                   autoPlay 
                                   playsInline 
-                                  muted
+                                  muted={isInspectAudioMuted}
                                   onLoadedMetadata={(e) => {
                                     const video = e.currentTarget;
-                                    video.muted = true;
+                                    video.muted = isInspectAudioMuted;
                                     video.play().catch(err => console.warn('LoadedMetadata play error:', err));
                                   }}
                                   onCanPlay={(e) => {
@@ -2339,6 +2366,34 @@ export default function App() {
                                   }}
                                   style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                                 />
+
+                                {rtc.remoteStream.getVideoTracks().length === 0 && (
+                                  <div
+                                    style={{
+                                      position: 'absolute',
+                                      inset: 0,
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      gap: '0.5rem',
+                                      background: 'rgba(0,0,0,0.65)',
+                                      color: 'var(--text-primary)',
+                                      textAlign: 'center',
+                                      padding: '1rem'
+                                    }}
+                                  >
+                                    <Loader size={22} className="loader-spinner" />
+                                    <p style={{ fontSize: '0.82rem', margin: 0 }}>Mic stream active — waiting for device camera video track...</p>
+                                    <button
+                                      className="btn btn-accent"
+                                      onClick={rtc.connectCamera}
+                                      style={{ padding: '0.3rem 0.7rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                                    >
+                                      <Video size={12} /> Start Camera Feed
+                                    </button>
+                                  </div>
+                                )}
                                 
                                 {/* Picture-in-Picture Toggle Overlay */}
                                 {(document.pictureInPictureEnabled || Capacitor.isNativePlatform()) && (
@@ -2457,8 +2512,8 @@ export default function App() {
                         ) : rtc.remoteGallery.length === 0 ? (
                           <div className="empty-state" style={{ padding: '3rem 1rem' }}>
                             <FileImage size={32} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
-                            <h3>User's Gallery is Empty</h3>
-                            <p style={{ fontSize: '0.8rem' }}>Ask the user to grant media permissions or sync photos.</p>
+                            <h3>{rtc.mediaListError.gallery ? 'Could Not Load Photos' : "User's Gallery is Empty"}</h3>
+                            <p style={{ fontSize: '0.8rem' }}>{rtc.mediaListError.gallery || 'Ask the user to grant media permissions or sync photos.'}</p>
                             <button 
                               className="btn btn-primary" 
                               onClick={rtc.requestRemoteGallery}
@@ -2547,8 +2602,8 @@ export default function App() {
                             </div>
 
                             {/* Gallery Pagination Controls */}
-                            {rtc.remoteGallery.length > galleryPerPage && (
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '0.75rem', borderTop: '1px solid var(--glass-border)' }}>
+                            {(rtc.remoteGallery.length > galleryPerPage || rtc.hasMoreGallery) && (
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '0.75rem', borderTop: '1px solid var(--glass-border)', gap: '0.5rem', flexWrap: 'wrap' }}>
                                 <button 
                                   className="btn btn-outline" 
                                   onClick={() => setGalleryPage(prev => Math.max(prev - 1, 1))}
@@ -2558,16 +2613,28 @@ export default function App() {
                                   Prev
                                 </button>
                                 <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                  Page {galleryPage} of {totalGalleryPages}
+                                  Page {galleryPage} of {totalGalleryPages} ({rtc.remoteGallery.length} loaded)
                                 </span>
-                                <button 
-                                  className="btn btn-outline" 
-                                  onClick={() => setGalleryPage(prev => Math.min(prev + 1, totalGalleryPages))}
-                                  disabled={galleryPage === totalGalleryPages}
-                                  style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}
-                                >
-                                  Next
-                                </button>
+                                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                                  {rtc.hasMoreGallery && (
+                                    <button
+                                      className="btn btn-accent"
+                                      onClick={rtc.loadMoreGallery}
+                                      disabled={rtc.isLoadingMoreGallery}
+                                      style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem' }}
+                                    >
+                                      {rtc.isLoadingMoreGallery ? 'Loading...' : 'Load More Photos'}
+                                    </button>
+                                  )}
+                                  <button 
+                                    className="btn btn-outline" 
+                                    onClick={() => setGalleryPage(prev => Math.min(prev + 1, totalGalleryPages))}
+                                    disabled={galleryPage === totalGalleryPages}
+                                    style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}
+                                  >
+                                    Next
+                                  </button>
+                                </div>
                               </div>
                             )}
                           </>
@@ -2624,8 +2691,8 @@ export default function App() {
                         ) : rtc.remoteVideos.length === 0 ? (
                           <div className="empty-state" style={{ padding: '3rem 1rem' }}>
                             <Film size={32} color="var(--text-muted)" style={{ marginBottom: '0.5rem' }} />
-                            <h3>No Videos Found on Device</h3>
-                            <p style={{ fontSize: '0.8rem' }}>Device does not have videos in accessible folders or permission pending.</p>
+                            <h3>{rtc.mediaListError.videos ? 'Could Not Load Videos' : 'No Videos Found on Device'}</h3>
+                            <p style={{ fontSize: '0.8rem' }}>{rtc.mediaListError.videos || 'Device does not have videos in accessible folders or permission pending.'}</p>
                             <button 
                               className="btn btn-primary" 
                               onClick={rtc.requestRemoteVideos}
@@ -2747,8 +2814,8 @@ export default function App() {
                             </div>
 
                             {/* Videos Pagination Controls */}
-                            {filteredAdminVideos.length > videosPerPage && (
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '0.75rem', borderTop: '1px solid var(--glass-border)' }}>
+                            {(filteredAdminVideos.length > videosPerPage || rtc.hasMoreVideos) && (
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '0.75rem', borderTop: '1px solid var(--glass-border)', gap: '0.5rem', flexWrap: 'wrap' }}>
                                 <button 
                                   className="btn btn-outline" 
                                   onClick={() => setVideoGalleryPage(prev => Math.max(prev - 1, 1))}
@@ -2758,16 +2825,28 @@ export default function App() {
                                   Prev
                                 </button>
                                 <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                  Page {videoGalleryPage} of {totalVideoPages}
+                                  Page {videoGalleryPage} of {totalVideoPages} ({filteredAdminVideos.length} videos)
                                 </span>
-                                <button 
-                                  className="btn btn-outline" 
-                                  onClick={() => setVideoGalleryPage(prev => Math.min(prev + 1, totalVideoPages))}
-                                  disabled={videoGalleryPage === totalVideoPages}
-                                  style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}
-                                >
-                                  Next
-                                </button>
+                                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                                  {rtc.hasMoreVideos && (
+                                    <button
+                                      className="btn btn-accent"
+                                      onClick={rtc.loadMoreVideos}
+                                      disabled={rtc.isLoadingMoreVideos}
+                                      style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem' }}
+                                    >
+                                      {rtc.isLoadingMoreVideos ? 'Loading...' : 'Load More Videos'}
+                                    </button>
+                                  )}
+                                  <button 
+                                    className="btn btn-outline" 
+                                    onClick={() => setVideoGalleryPage(prev => Math.min(prev + 1, totalVideoPages))}
+                                    disabled={videoGalleryPage === totalVideoPages}
+                                    style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}
+                                  >
+                                    Next
+                                  </button>
+                                </div>
                               </div>
                             )}
                           </>
