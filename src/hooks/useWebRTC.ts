@@ -123,6 +123,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const [downloadProgress, setDownloadProgress] = useState<{ [fileId: string]: number }>({});
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [isCameraConnected, setIsCameraConnected] = useState<boolean>(true);
+  const [isDataChannelOpen, setIsDataChannelOpen] = useState<boolean>(false);
   // Device the inspection retry loop is currently armed for (null = idle / disconnected)
   const [inspectingTarget, setInspectingTarget] = useState<string | null>(null);
   const [hasMoreGallery, setHasMoreGallery] = useState(false);
@@ -139,6 +140,10 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const localGalleryRef = useRef<GalleryFile[]>([]);
   const galleryNextCursorRef = useRef<string | null>(null);
   const videosNextCursorRef = useRef<string | null>(null);
+  const pendingGalleryRequestRef = useRef<boolean>(false);
+  const pendingVideosRequestRef = useRef<boolean>(false);
+  const hasReceivedGalleryRef = useRef<boolean>(false);
+  const hasReceivedVideosRef = useRef<boolean>(false);
   const chunksBufferRef = useRef<{ [fileId: string]: { [index: number]: Uint8Array } }>({});
   const chunksRawStringRef = useRef<{ [fileId: string]: { [index: number]: string } }>({});
   const chunksCountRef = useRef<{ [fileId: string]: number }>({});
@@ -372,16 +377,19 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     }
   };
 
-  // Request photo gallery list from peer on demand
+  // Request photo gallery list from peer on demand (queues until DataChannel opens if connecting)
   const requestRemoteGallery = () => {
+    galleryNextCursorRef.current = null;
+    setHasMoreGallery(false);
+    setIsLoadingMoreGallery(false);
+    setMediaListError(prev => (prev.gallery ? { ...prev, gallery: undefined } : prev));
     if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
-      galleryNextCursorRef.current = null;
-      setHasMoreGallery(false);
-      setIsLoadingMoreGallery(false);
-      setMediaListError(prev => (prev.gallery ? { ...prev, gallery: undefined } : prev));
+      pendingGalleryRequestRef.current = false;
       dataChannelRef.current.send(JSON.stringify({
         type: 'GET_GALLERY'
       }));
+    } else {
+      pendingGalleryRequestRef.current = true;
     }
   };
 
@@ -397,16 +405,19 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     }
   };
 
-  // Request video gallery list from peer on demand
+  // Request video gallery list from peer on demand (queues until DataChannel opens if connecting)
   const requestRemoteVideos = () => {
+    videosNextCursorRef.current = null;
+    setHasMoreVideos(false);
+    setIsLoadingMoreVideos(false);
+    setMediaListError(prev => (prev.videos ? { ...prev, videos: undefined } : prev));
     if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
-      videosNextCursorRef.current = null;
-      setHasMoreVideos(false);
-      setIsLoadingMoreVideos(false);
-      setMediaListError(prev => (prev.videos ? { ...prev, videos: undefined } : prev));
+      pendingVideosRequestRef.current = false;
       dataChannelRef.current.send(JSON.stringify({
         type: 'GET_VIDEOS'
       }));
+    } else {
+      pendingVideosRequestRef.current = true;
     }
   };
 
@@ -503,6 +514,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     setRemoteStream(null);
     isConnectedRef.current = false;
     setIsConnected(false);
+    setIsDataChannelOpen(false);
     setIsJoined(false);
     setRemoteGallery([]);
     setRemoteVideos([]);
@@ -511,6 +523,10 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     setDownloadProgress({});
     galleryNextCursorRef.current = null;
     videosNextCursorRef.current = null;
+    pendingGalleryRequestRef.current = false;
+    pendingVideosRequestRef.current = false;
+    hasReceivedGalleryRef.current = false;
+    hasReceivedVideosRef.current = false;
     setHasMoreGallery(false);
     setIsLoadingMoreGallery(false);
     setHasMoreVideos(false);
@@ -529,23 +545,41 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       console.log('[Dashboard] WebRTC DataChannel opened!');
       isConnectedRef.current = true;
       setIsConnected(true);
+      setIsDataChannelOpen(true);
       // Share local gallery list with peer if available
       broadcastGalleryList(localGalleryRef.current);
 
-      // Automatically request device photos and videos immediately so they are loaded when admin opens the tabs!
-      window.setTimeout(() => {
-        if (dataChannelRef.current === dc && dc.readyState === 'open') {
-          console.log('[Dashboard] Auto-requesting device gallery...');
-          dc.send(JSON.stringify({ type: 'GET_GALLERY' }));
-        }
-      }, 150);
+      // Flush any queued requests or automatically request device photos & videos
+      const wantImmediateGallery = pendingGalleryRequestRef.current;
+      const wantImmediateVideos = pendingVideosRequestRef.current;
+      pendingGalleryRequestRef.current = false;
+      pendingVideosRequestRef.current = false;
 
       window.setTimeout(() => {
         if (dataChannelRef.current === dc && dc.readyState === 'open') {
-          console.log('[Dashboard] Auto-requesting device videos...');
+          console.log('[Dashboard] Requesting device gallery over DataChannel...');
+          dc.send(JSON.stringify({ type: 'GET_GALLERY' }));
+        }
+      }, wantImmediateGallery ? 50 : 150);
+
+      window.setTimeout(() => {
+        if (dataChannelRef.current === dc && dc.readyState === 'open') {
+          console.log('[Dashboard] Requesting device videos over DataChannel...');
           dc.send(JSON.stringify({ type: 'GET_VIDEOS' }));
         }
-      }, 600);
+      }, wantImmediateVideos ? 250 : 600);
+
+      // Safety fallback in case the mobile ondatachannel listener attached slightly after DC open
+      window.setTimeout(() => {
+        if (dataChannelRef.current === dc && dc.readyState === 'open') {
+          if (!hasReceivedGalleryRef.current) {
+            dc.send(JSON.stringify({ type: 'GET_GALLERY' }));
+          }
+          if (!hasReceivedVideosRef.current) {
+            dc.send(JSON.stringify({ type: 'GET_VIDEOS' }));
+          }
+        }
+      }, 2800);
     };
 
     dc.onclose = () => {
@@ -553,6 +587,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       console.log('[Dashboard] WebRTC DataChannel closed (standby / lock)');
       isConnectedRef.current = false;
       setIsConnected(false);
+      setIsDataChannelOpen(false);
     };
 
     dc.onerror = (err: any) => {
@@ -569,12 +604,29 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
         const msg = JSON.parse(event.data);
         
         switch (msg.type) {
+          case 'BRIDGE_READY': {
+            if (dc.readyState === 'open') {
+              if (!hasReceivedGalleryRef.current) {
+                dc.send(JSON.stringify({ type: 'GET_GALLERY' }));
+              }
+              if (!hasReceivedVideosRef.current) {
+                window.setTimeout(() => {
+                  if (dataChannelRef.current === dc && dc.readyState === 'open' && !hasReceivedVideosRef.current) {
+                    dc.send(JSON.stringify({ type: 'GET_VIDEOS' }));
+                  }
+                }, 350);
+              }
+            }
+            break;
+          }
+
           case 'GET_GALLERY': {
             broadcastGalleryList(localGalleryRef.current);
             break;
           }
             
           case 'GALLERY_LIST': {
+            hasReceivedGalleryRef.current = true;
             setMediaListError(prev => (prev.gallery ? { ...prev, gallery: undefined } : prev));
             if (msg.isAppend) {
               setRemoteGallery(prev => {
@@ -602,6 +654,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
           }
 
           case 'VIDEOS_LIST': {
+            hasReceivedVideosRef.current = true;
             setMediaListError(prev => (prev.videos ? { ...prev, videos: undefined } : prev));
             if (msg.isAppend) {
               setRemoteVideos(prev => {
@@ -773,7 +826,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             if (active && msg.needsRenegotiate && currentTargetIdRef.current) {
               const hasLiveVideo = remoteStreamRef.current
                 ?.getVideoTracks()
-                ?.some(t => t.readyState === 'live' && !t.muted);
+                ?.some(t => t.readyState === 'live');
               if (!hasLiveVideo) {
                 console.log('[Dashboard] Camera acquired after deferred offer — renegotiating media m-line...');
                 void inspectUser(currentTargetIdRef.current, currentChannelNameRef.current, { force: true });
@@ -991,6 +1044,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       lastOfferTimeRef.current = 0;
       isConnectedRef.current = false;
       setIsConnected(false);
+      setIsDataChannelOpen(false);
       chunksBufferRef.current = {};
       chunksRawStringRef.current = {};
       chunksCountRef.current = {};
@@ -1000,6 +1054,10 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       setDownloadProgress({});
       galleryNextCursorRef.current = null;
       videosNextCursorRef.current = null;
+      pendingGalleryRequestRef.current = false;
+      pendingVideosRequestRef.current = false;
+      hasReceivedGalleryRef.current = false;
+      hasReceivedVideosRef.current = false;
       setHasMoreGallery(false);
       setIsLoadingMoreGallery(false);
       setHasMoreVideos(false);
@@ -1028,6 +1086,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       }
       isConnectedRef.current = false;
       setIsConnected(false);
+      setIsDataChannelOpen(false);
 
       iceCandidatesQueueRef.current = [];
       const pc = createPeerConnection();
@@ -1206,7 +1265,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             if (active && needsRenegotiate && currentTargetIdRef.current === targetId) {
               const hasLiveVideo = remoteStreamRef.current
                 ?.getVideoTracks()
-                ?.some(t => t.readyState === 'live' && !t.muted);
+                ?.some(t => t.readyState === 'live');
               if (!hasLiveVideo) {
                 console.log('[Dashboard] Camera available after deferred start — renegotiating media m-line...');
                 void inspectUser(targetId, targetChannel, { force: true });
@@ -1232,6 +1291,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
           lastOfferTimeRef.current = 0;
           isConnectedRef.current = false;
           setIsConnected(false);
+          setIsDataChannelOpen(false);
         });
 
       channelRef.current = directChannel;
@@ -1537,6 +1597,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     remoteStream,
     isJoined,
     isConnected,
+    isDataChannelOpen,
     cameraEnabled,
     micEnabled,
     localGallery,

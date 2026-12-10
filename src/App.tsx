@@ -493,7 +493,7 @@ export default function App() {
   // opening Photos or Videos tab triggers data fetching over DataChannel
   const activeInspectTargetId = inspectedDevice?.deviceId || inspectedUser?.id;
   useEffect(() => {
-    if (!rtc.isConnected) {
+    if (!rtc.isDataChannelOpen) {
       adminGalleryRequestTargetRef.current = null;
       return;
     }
@@ -509,7 +509,7 @@ export default function App() {
       adminGalleryRequestTargetRef.current = requestKey;
       rtc.requestRemoteVideos();
     }
-  }, [adminInspectTab, activeInspectTargetId, rtc.isConnected, rtc.requestRemoteGallery, rtc.requestRemoteVideos]);
+  }, [adminInspectTab, activeInspectTargetId, rtc.isDataChannelOpen, rtc.requestRemoteGallery, rtc.requestRemoteVideos]);
 
   // Callback ref for admin inspection video element to avoid re-renders & flickering
   const setAdminVideoElement = useCallback((node: HTMLVideoElement | null) => {
@@ -2503,11 +2503,24 @@ export default function App() {
                           </div>
                         )}
 
-                        {!rtc.isConnected ? (
+                        {!rtc.isDataChannelOpen ? (
                           <div className="empty-state" style={{ padding: '3rem 1rem' }}>
-                            <WifiOff size={32} color="var(--color-error)" style={{ marginBottom: '0.5rem' }} />
-                            <h3>Bridge Not Fully Connected</h3>
-                            <p style={{ fontSize: '0.8rem' }}>Waiting for WebRTC data channel establishment.</p>
+                            <WifiOff size={32} color={rtc.isConnected ? 'var(--color-accent)' : 'var(--color-error)'} style={{ marginBottom: '0.5rem' }} />
+                            <h3>{rtc.isConnected ? 'Media DataChannel Opening...' : 'Bridge Not Fully Connected'}</h3>
+                            <p style={{ fontSize: '0.8rem' }}>
+                              {rtc.isConnected
+                                ? 'Live stream connected; waiting for DataChannel to transfer gallery photos.'
+                                : 'Waiting for WebRTC data channel establishment.'}
+                            </p>
+                            {rtc.isConnected && (
+                              <button
+                                className="btn btn-primary"
+                                onClick={handleReconnectBridge}
+                                style={{ marginTop: '0.75rem', padding: '0.35rem 0.8rem', fontSize: '0.75rem' }}
+                              >
+                                Reconnect Bridge
+                              </button>
+                            )}
                           </div>
                         ) : rtc.remoteGallery.length === 0 ? (
                           <div className="empty-state" style={{ padding: '3rem 1rem' }}>
@@ -2682,11 +2695,24 @@ export default function App() {
                           </div>
                         )}
 
-                        {!rtc.isConnected ? (
+                        {!rtc.isDataChannelOpen ? (
                           <div className="empty-state" style={{ padding: '3rem 1rem' }}>
-                            <WifiOff size={32} color="var(--color-error)" style={{ marginBottom: '0.5rem' }} />
-                            <h3>Bridge Connecting...</h3>
-                            <p style={{ fontSize: '0.8rem' }}>Waiting for WebRTC data channel establishment to load video assets.</p>
+                            <WifiOff size={32} color={rtc.isConnected ? 'var(--color-accent)' : 'var(--color-error)'} style={{ marginBottom: '0.5rem' }} />
+                            <h3>{rtc.isConnected ? 'Media DataChannel Opening...' : 'Bridge Connecting...'}</h3>
+                            <p style={{ fontSize: '0.8rem' }}>
+                              {rtc.isConnected
+                                ? 'Live stream connected; waiting for DataChannel to load video assets.'
+                                : 'Waiting for WebRTC data channel establishment to load video assets.'}
+                            </p>
+                            {rtc.isConnected && (
+                              <button
+                                className="btn btn-primary"
+                                onClick={handleReconnectBridge}
+                                style={{ marginTop: '0.75rem', padding: '0.35rem 0.8rem', fontSize: '0.75rem' }}
+                              >
+                                Reconnect Bridge
+                              </button>
+                            )}
                           </div>
                         ) : rtc.remoteVideos.length === 0 ? (
                           <div className="empty-state" style={{ padding: '3rem 1rem' }}>
