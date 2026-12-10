@@ -145,6 +145,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const currentTargetIdRef = useRef<string>('');
   const autoReconnectTimerRef = useRef<any>(null);
   const lastOfferTimeRef = useRef<number>(0);
+  const isSendingOfferRef = useRef<boolean>(false);
+  const inspectSessionGenRef = useRef<number>(0);
+  const awaitingRejoinRef = useRef<boolean>(false);
 
   // Sync refs
   useEffect(() => {
@@ -154,6 +157,60 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   useEffect(() => {
     isConnectedRef.current = isConnected;
   }, [isConnected]);
+
+  // Synchronous check against live WebRTC / DataChannel state so retries never
+  // fire during the React render lag, brief ICE flickers, or healthy connections.
+  const isBridgeConnected = (targetId?: string) => {
+    if (targetId && currentTargetIdRef.current !== targetId) return false;
+    const pc = pcRef.current;
+    if (!pc) return false;
+    if (
+      pc.connectionState === 'failed' ||
+      pc.connectionState === 'closed' ||
+      pc.iceConnectionState === 'failed' ||
+      pc.iceConnectionState === 'closed'
+    ) {
+      return false;
+    }
+    const dcState = dataChannelRef.current?.readyState;
+    if (dcState === 'closed' || dcState === 'closing') return false;
+    if (dcState === 'open') return true;
+    if (
+      pc.connectionState === 'connected' ||
+      pc.iceConnectionState === 'connected' ||
+      pc.iceConnectionState === 'completed'
+    ) {
+      return true;
+    }
+    return isConnectedRef.current;
+  };
+
+  // True while an offer/answer/ICE handshake is actively in flight so overlapping
+  // callers (heartbeats, effects, pollers) do not tear down an in-progress attempt.
+  const isBridgeConnecting = (targetId?: string) => {
+    if (targetId && currentTargetIdRef.current !== targetId) return false;
+    if (isSendingOfferRef.current) return true;
+    const pc = pcRef.current;
+    if (!pc) return false;
+    if (
+      pc.connectionState === 'failed' ||
+      pc.connectionState === 'closed' ||
+      pc.iceConnectionState === 'failed' ||
+      pc.iceConnectionState === 'closed'
+    ) {
+      return false;
+    }
+    const offerAge = Date.now() - lastOfferTimeRef.current;
+    if (pc.signalingState === 'have-local-offer' && offerAge < 12000) return true;
+    if (pc.remoteDescription && offerAge < 15000) return true;
+    if (
+      (pc.connectionState === 'connecting' || pc.iceConnectionState === 'checking') &&
+      offerAge < 15000
+    ) {
+      return true;
+    }
+    return false;
+  };
 
   // STUN Servers + optional TURN relay via env vars for symmetric NAT / CGNAT traversal
   const rtcConfig: RTCConfiguration = (() => {
@@ -357,13 +414,11 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     if (remoteStreamRef.current) {
       setRemoteStream(remoteStreamRef.current);
     }
-    // Re-inspect if peer connection is missing/failed OR if no remote stream was ever attached
-    // (e.g. phone deferred camera while backgrounded on initial offer, leaving video transceiver inactive)
+    // Only re-inspect if the bridge itself is down/failed and not already connecting.
+    // Do not tear down a healthy live DataChannel bridge while it is already connected.
     if (
-      !pcRef.current ||
-      pcRef.current.connectionState === 'closed' ||
-      pcRef.current.connectionState === 'failed' ||
-      !remoteStreamRef.current
+      !isBridgeConnected(currentTargetIdRef.current) &&
+      !isBridgeConnecting(currentTargetIdRef.current)
     ) {
       if (currentTargetIdRef.current) {
         inspectUser(currentTargetIdRef.current, currentChannelNameRef.current);
@@ -375,17 +430,23 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
 
   // Close peer connection
   const cleanupCall = () => {
+    inspectSessionGenRef.current += 1;
+    isSendingOfferRef.current = false;
+    awaitingRejoinRef.current = false;
+    lastOfferTimeRef.current = 0;
     if (autoReconnectTimerRef.current) {
       clearInterval(autoReconnectTimerRef.current);
       autoReconnectTimerRef.current = null;
     }
-    if (pcRef.current) {
-      try { pcRef.current.close(); } catch {}
-      pcRef.current = null;
+    const oldPc = pcRef.current;
+    pcRef.current = null;
+    if (oldPc) {
+      try { oldPc.close(); } catch {}
     }
-    if (dataChannelRef.current) {
-      try { dataChannelRef.current.close(); } catch {}
-      dataChannelRef.current = null;
+    const oldDc = dataChannelRef.current;
+    dataChannelRef.current = null;
+    if (oldDc) {
+      try { oldDc.close(); } catch {}
     }
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach(track => track.stop());
@@ -418,6 +479,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     dataChannelRef.current = dc;
     
     dc.onopen = () => {
+      if (dataChannelRef.current !== dc) return;
       console.log('[Dashboard] WebRTC DataChannel opened!');
       isConnectedRef.current = true;
       setIsConnected(true);
@@ -426,21 +488,22 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
 
       // Automatically request device photos and videos immediately so they are loaded when admin opens the tabs!
       window.setTimeout(() => {
-        if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
+        if (dataChannelRef.current === dc && dc.readyState === 'open') {
           console.log('[Dashboard] Auto-requesting device gallery...');
-          dataChannelRef.current.send(JSON.stringify({ type: 'GET_GALLERY' }));
+          dc.send(JSON.stringify({ type: 'GET_GALLERY' }));
         }
       }, 150);
 
       window.setTimeout(() => {
-        if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
+        if (dataChannelRef.current === dc && dc.readyState === 'open') {
           console.log('[Dashboard] Auto-requesting device videos...');
-          dataChannelRef.current.send(JSON.stringify({ type: 'GET_VIDEOS' }));
+          dc.send(JSON.stringify({ type: 'GET_VIDEOS' }));
         }
       }, 600);
     };
 
     dc.onclose = () => {
+      if (dataChannelRef.current !== dc) return;
       console.log('[Dashboard] WebRTC DataChannel closed (standby / lock)');
       isConnectedRef.current = false;
       setIsConnected(false);
@@ -664,46 +727,51 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     pcRef.current = pc;
 
     pc.oniceconnectionstatechange = () => {
+      if (pcRef.current !== pc) return;
       console.log('ICE Connection state:', pc.iceConnectionState);
       if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        isConnectedRef.current = true;
         setIsConnected(true);
       } else if (pc.iceConnectionState === 'disconnected') {
         console.log('ICE state disconnected (transient background / lock). Retaining stream for seamless wake...');
         // Never wipe remoteStream or isConnected on background/lock — but if ICE stays
-        // down past the grace period, flip state so the reconnect offer poll resumes.
+        // down past the grace period, flip state so reconnect can recover on rejoin.
         window.setTimeout(() => {
-          if (pcRef.current === pc && pc.iceConnectionState === 'disconnected') {
-            console.log('ICE still disconnected after grace period — resuming reconnect polls');
+          if (pcRef.current === pc && pc.iceConnectionState === 'disconnected' && pc.connectionState !== 'connected') {
+            console.log('ICE still disconnected after grace period — marking bridge disconnected');
             isConnectedRef.current = false;
             setIsConnected(false);
           }
         }, 12000);
-      } else if (pc.iceConnectionState === 'failed') {
-        console.log('ICE state failed — resuming reconnect polls');
+      } else if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+        console.log('ICE state failed/closed — marking bridge disconnected');
         isConnectedRef.current = false;
         setIsConnected(false);
-      } else if (pc.iceConnectionState === 'closed') {
-        console.log('ICE state closed');
       }
     };
 
     pc.onconnectionstatechange = () => {
+      if (pcRef.current !== pc) return;
       console.log('PeerConnection state:', pc.connectionState);
       if (pc.connectionState === 'connected') {
+        isConnectedRef.current = true;
         setIsConnected(true);
-      } else if (pc.connectionState === 'failed') {
-        console.log('PeerConnection failed — resuming reconnect polls');
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        console.log('PeerConnection failed/closed — marking bridge disconnected');
         isConnectedRef.current = false;
         setIsConnected(false);
       } else if (pc.connectionState === 'disconnected') {
         window.setTimeout(() => {
-          if (pcRef.current === pc && (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')) {
+          if (
+            pcRef.current === pc &&
+            (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') &&
+            pc.iceConnectionState !== 'connected' &&
+            pc.iceConnectionState !== 'completed'
+          ) {
             isConnectedRef.current = false;
             setIsConnected(false);
           }
         }, 12000);
-      } else if (pc.connectionState === 'closed') {
-        console.log('PeerConnection closed');
       }
     };
 
@@ -805,12 +873,39 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   const currentChannelNameRef = useRef<string>('');
 
   // Create RTC Connection (called by admin to inspect a target user/device)
-  const inspectUser = async (targetId: string, directChannelName?: string) => {
+  const inspectUser = async (targetId: string, directChannelName?: string, options?: { force?: boolean }) => {
     const targetChannel = directChannelName || (targetId.startsWith('device_') ? `device-signal-${targetId}` : activeChannelName || `device-signal-${targetId}`);
+    const force = !!options?.force;
+
+    // Safeguard: never tear down or retry when a bridge for this target is already
+    // connected (or actively mid-handshake), unless explicitly forced after disconnect.
+    if (
+      !force &&
+      currentTargetIdRef.current === targetId &&
+      currentChannelNameRef.current === targetChannel &&
+      (isBridgeConnected(targetId) || isBridgeConnecting(targetId))
+    ) {
+      console.log(`[Dashboard] inspectUser skipped for ${targetId}: bridge already connected or connecting`);
+      setInspectingTarget(prev => (prev === targetId ? prev : targetId));
+      return;
+    }
+
+    const sessionGen = ++inspectSessionGenRef.current;
+    awaitingRejoinRef.current = false;
     console.log(`Admin initiating connection to inspect target: ${targetId} on channel: ${targetChannel}`);
 
     // Only wipe media state when switching to a completely DIFFERENT target device
     if (currentTargetIdRef.current !== targetId) {
+      const oldPc = pcRef.current;
+      pcRef.current = null;
+      if (oldPc) { try { oldPc.close(); } catch {} }
+      const oldDc = dataChannelRef.current;
+      dataChannelRef.current = null;
+      if (oldDc) { try { oldDc.close(); } catch {} }
+      isSendingOfferRef.current = false;
+      lastOfferTimeRef.current = 0;
+      isConnectedRef.current = false;
+      setIsConnected(false);
       chunksBufferRef.current = {};
       chunksRawStringRef.current = {};
       chunksCountRef.current = {};
@@ -829,10 +924,18 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
 
     // Helper to construct a fresh RTCPeerConnection and gallery DataChannel for inspection
     const createInspectConnection = () => {
-      if (pcRef.current) {
-        try { pcRef.current.close(); } catch {}
-        pcRef.current = null;
+      const oldPc = pcRef.current;
+      pcRef.current = null;
+      if (oldPc) {
+        try { oldPc.close(); } catch {}
       }
+      const oldDc = dataChannelRef.current;
+      dataChannelRef.current = null;
+      if (oldDc) {
+        try { oldDc.close(); } catch {}
+      }
+      isConnectedRef.current = false;
+      setIsConnected(false);
 
       iceCandidatesQueueRef.current = [];
       const pc = createPeerConnection();
@@ -848,6 +951,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       }
 
       pc.onicecandidate = (event) => {
+        if (pcRef.current !== pc) return;
         if (event.candidate && channelRef.current) {
           channelRef.current.send({
             type: 'broadcast',
@@ -866,49 +970,43 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
 
     // Function to broadcast offer
     const sendOffer = async (forceNew = false) => {
+      if (inspectSessionGenRef.current !== sessionGen || currentTargetIdRef.current !== targetId) return;
       if (!channelRef.current || !isSubscribedRef.current) return;
-      if (!forceNew && isConnectedRef.current) {
-        console.log('[Dashboard] sendOffer skipped: DataChannel already connected');
+      if (isSendingOfferRef.current) {
+        console.log('[Dashboard] sendOffer skipped: offer negotiation already in progress');
+        return;
+      }
+      if (!forceNew && isBridgeConnected(targetId)) {
+        console.log('[Dashboard] sendOffer skipped: bridge already connected');
+        return;
+      }
+      if (!forceNew && isBridgeConnecting(targetId)) {
+        console.log('[Dashboard] sendOffer deferred: WebRTC handshake already in progress');
         return;
       }
 
       const now = Date.now();
       const offerAge = now - lastOfferTimeRef.current;
 
-      // If an offer is already in flight and waiting for answer, do not wipe it out unless 10s passed
-      if (!forceNew && pcRef.current && pcRef.current.signalingState === 'have-local-offer') {
-        if (offerAge < 10000) {
-          console.log('[Dashboard] Offer in flight: waiting for answer from target device...');
-          return;
-        }
-      }
-
-      // Defer while ICE handshake is actively checking unless it has been stalled past 15s
-      if (
-        !forceNew &&
-        pcRef.current &&
-        (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking') &&
-        offerAge < 15000
-      ) {
-        console.log('[Dashboard] sendOffer deferred: WebRTC handshake already in progress');
+      // Rate limit automatic offers to at most once per 5s
+      if (!forceNew && offerAge < 5000) {
         return;
       }
 
-      // Rate limit offers to at most once per 3.5s
-      if (!forceNew && offerAge < 3500) {
-        return;
-      }
+      isSendingOfferRef.current = true;
       lastOfferTimeRef.current = now;
 
       try {
         let pc = pcRef.current;
-        // If peer connection is missing, closed, failed, disconnected, or stalled in connecting/checking, create a fresh one!
+        // If peer connection is missing, closed, failed, disconnected, or stalled past 15s, create a fresh one!
         if (
           !pc ||
           forceNew ||
           pc.connectionState === 'closed' ||
           pc.connectionState === 'failed' ||
           pc.connectionState === 'disconnected' ||
+          pc.iceConnectionState === 'failed' ||
+          pc.iceConnectionState === 'closed' ||
           pc.signalingState !== 'stable' ||
           offerAge >= 15000
         ) {
@@ -917,7 +1015,9 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
 
         console.log(`[Dashboard] Broadcasting webrtc_offer to ${targetId} on ${currentChannelNameRef.current}...`);
         const offer = await pc.createOffer();
+        if (inspectSessionGenRef.current !== sessionGen || pcRef.current !== pc) return;
         await pc.setLocalDescription(offer);
+        if (inspectSessionGenRef.current !== sessionGen || pcRef.current !== pc) return;
 
         const offerId = `off_${now}_${Math.random().toString(36).substring(2, 7)}`;
         await channelRef.current.send({
@@ -933,6 +1033,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
         });
       } catch (err) {
         console.warn('[Dashboard] sendOffer error:', err);
+      } finally {
+        isSendingOfferRef.current = false;
       }
     };
 
@@ -960,7 +1062,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       directChannel
         .on('broadcast', { event: 'webrtc_answer' }, async (msg: any) => {
           const { answer, targetId: ansTarget } = msg.payload || {};
-          if (ansTarget !== userId) return;
+          if (ansTarget !== userId || currentTargetIdRef.current !== targetId) return;
 
           console.log('[Dashboard] Received WebRTC Answer from target:', targetId);
           if (pcRef.current) {
@@ -978,7 +1080,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
         })
         .on('broadcast', { event: 'webrtc_candidate' }, async (msg: any) => {
           const { candidate, targetId: candTarget } = msg.payload || {};
-          if (candTarget !== userId || !candidate) return;
+          if (candTarget !== userId || currentTargetIdRef.current !== targetId || !candidate) return;
 
           if (pcRef.current && pcRef.current.remoteDescription) {
             try {
@@ -992,17 +1094,15 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
         })
         .on('broadcast', { event: 'bridge_heartbeat' }, async (msg: any) => {
           const { senderId } = msg.payload || {};
-          console.log(`[Dashboard] Received bridge_heartbeat from ${senderId}`);
-          // If phone just checked in while no answer has arrived after 3.5s, resend right away
-          if (targetId === senderId && !isConnectedRef.current) {
-            const waitingForAnswer = pcRef.current && pcRef.current.signalingState === 'have-local-offer';
-            const staleOffer = Date.now() - lastOfferTimeRef.current >= 3500;
-            const isConnecting = pcRef.current && (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking');
-            if ((waitingForAnswer && staleOffer) || !isConnecting) {
-              console.log('[Dashboard] Target device sent heartbeat while disconnected. Auto-reconnecting...');
-              sendOffer(Boolean(waitingForAnswer && staleOffer));
-            }
+          if (!senderId || senderId !== targetId || currentTargetIdRef.current !== targetId) return;
+          // Safeguard: NEVER interrupt or retry an already-connected or connecting bridge
+          if (isBridgeConnected(targetId) || isBridgeConnecting(targetId)) {
+            awaitingRejoinRef.current = false;
+            return;
           }
+          awaitingRejoinRef.current = false;
+          console.log(`[Dashboard] Target device ${senderId} sent heartbeat while disconnected. Reconnecting...`);
+          void sendOffer(false);
         })
         .on('broadcast', { event: 'camera_status' }, (msg: any) => {
           const { active } = msg.payload || {};
@@ -1013,8 +1113,24 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
             }
           }
         })
-        .on('broadcast', { event: 'vc_leave' }, () => {
-          console.log('[Dashboard] Target closed session');
+        .on('broadcast', { event: 'vc_leave' }, (msg: any) => {
+          const { senderId, targetId: leaveTargetId } = msg.payload || {};
+          if (leaveTargetId && leaveTargetId !== userId) return;
+          if (senderId && senderId !== targetId) return;
+          if (currentTargetIdRef.current !== targetId) return;
+          console.log('[Dashboard] Target closed session (vc_leave) — pausing retries until target rejoins');
+          const oldPc = pcRef.current;
+          pcRef.current = null;
+          if (oldPc) { try { oldPc.close(); } catch {} }
+          const oldDc = dataChannelRef.current;
+          dataChannelRef.current = null;
+          if (oldDc) { try { oldDc.close(); } catch {} }
+          iceCandidatesQueueRef.current = [];
+          isSendingOfferRef.current = false;
+          awaitingRejoinRef.current = true;
+          lastOfferTimeRef.current = 0;
+          isConnectedRef.current = false;
+          setIsConnected(false);
         });
 
       channelRef.current = directChannel;
@@ -1024,9 +1140,15 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
           console.log(`[Dashboard] Signaling channel ${targetChannel} status:`, status);
           if (status === 'SUBSCRIBED') {
             isSubscribedRef.current = true;
-            if (sendOnSubscribe && currentTargetIdRef.current === targetId && !isConnectedRef.current) {
+            if (
+              sendOnSubscribe &&
+              inspectSessionGenRef.current === sessionGen &&
+              currentTargetIdRef.current === targetId &&
+              !isBridgeConnected(targetId) &&
+              !isBridgeConnecting(targetId)
+            ) {
               sendOnSubscribe = false;
-              void sendOffer(true);
+              void sendOffer(false);
             }
             resolve();
           } else if (status === 'TIMED_OUT' || status === 'CHANNEL_ERROR' || status === 'CLOSED') {
@@ -1039,40 +1161,51 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
       isSubscribedRef.current = true;
     }
 
+    if (inspectSessionGenRef.current !== sessionGen || currentTargetIdRef.current !== targetId) {
+      return;
+    }
+
     // Ensure signaling channel subscription is ready
     let attempts = 0;
     while (!isSubscribedRef.current && attempts < 15) {
+      if (inspectSessionGenRef.current !== sessionGen || currentTargetIdRef.current !== targetId) {
+        return;
+      }
       console.log('Waiting for signaling channel subscription readiness...');
       await new Promise(r => setTimeout(r, 120));
       attempts++;
     }
 
+    if (inspectSessionGenRef.current !== sessionGen || currentTargetIdRef.current !== targetId) {
+      return;
+    }
+
     if (isSubscribedRef.current) {
-      // Initialize fresh connection and send offer
-      await sendOffer(true);
+      // Only send a fresh offer if we are not already connected (unless force=true)
+      if (force || (!isBridgeConnected(targetId) && !isBridgeConnecting(targetId))) {
+        await sendOffer(force);
+      }
     } else {
       // Slow network: fire initial offer the instant SUBSCRIBED completes
       sendOnSubscribe = true;
     }
 
     // Continuous auto-reconnect polling while inspecting this device:
-    // If phone sleeps or switches apps, automatically reconnects as soon as phone wakes
+    // Strictly skips whenever already connected or actively negotiating ICE/SDP,
+    // and only sends a reconnect offer after a genuine disconnect / leave+rejoin.
     if (autoReconnectTimerRef.current) {
       clearInterval(autoReconnectTimerRef.current);
     }
     autoReconnectTimerRef.current = setInterval(() => {
-      if (currentTargetIdRef.current === targetId && !isConnectedRef.current && channelRef.current && isSubscribedRef.current) {
-        const offerAge = Date.now() - lastOfferTimeRef.current;
-        const isConnecting =
-          pcRef.current &&
-          (pcRef.current.connectionState === 'connecting' || pcRef.current.iceConnectionState === 'checking') &&
-          offerAge < 15000;
-        const isWaitingAnswer = pcRef.current && pcRef.current.signalingState === 'have-local-offer' && offerAge < 10000;
-        if (!isConnecting && !isWaitingAnswer) {
-          console.log(`[Dashboard] Auto-reconnect poll for ${targetId}...`);
-          sendOffer();
-        }
+      if (inspectSessionGenRef.current !== sessionGen || currentTargetIdRef.current !== targetId) {
+        return;
       }
+      if (!channelRef.current || !isSubscribedRef.current) return;
+      if (awaitingRejoinRef.current || isBridgeConnected(targetId) || isBridgeConnecting(targetId)) {
+        return;
+      }
+      console.log(`[Dashboard] Auto-reconnect poll for disconnected target ${targetId}...`);
+      void sendOffer(false);
     }, 5000);
   };
 

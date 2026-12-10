@@ -11,6 +11,8 @@ export interface ConnectedDevice {
   deviceModel: string;
   isOnline: boolean;
   lastSeen: number;
+  lastLeftAt?: number;
+  rejoinCount?: number;
   currentRoomCode: string | null;
 }
 
@@ -18,7 +20,10 @@ export function useDeviceMonitor() {
   const [devices, setDevices] = useState<ConnectedDevice[]>(() => {
     try {
       const saved = localStorage.getItem(DEVICES_STORAGE_KEY);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed: ConnectedDevice[] = JSON.parse(saved);
+        return parsed.map(d => ({ ...d, isOnline: false }));
+      }
     } catch {}
     return [];
   });
@@ -26,13 +31,13 @@ export function useDeviceMonitor() {
   const channelRef = useRef<any>(null);
   const devicesMapRef = useRef<Map<string, ConnectedDevice>>(new Map());
 
-  // Initialize in-memory map from saved storage
+  // Initialize in-memory map from saved storage (mark offline until presence sync confirms)
   useEffect(() => {
     try {
       const saved = localStorage.getItem(DEVICES_STORAGE_KEY);
       if (saved) {
         const parsed: ConnectedDevice[] = JSON.parse(saved);
-        parsed.forEach(d => devicesMapRef.current.set(d.deviceId, d));
+        parsed.forEach(d => devicesMapRef.current.set(d.deviceId, { ...d, isOnline: false }));
       }
     } catch {}
   }, []);
@@ -62,6 +67,7 @@ export function useDeviceMonitor() {
       .on('presence', { event: 'sync' }, () => {
         const state = channelRef.current.presenceState();
         const now = Date.now();
+        const presentDeviceIds = new Set<string>();
 
         // Update known devices from Supabase presence state
         Object.entries(state).forEach(([key, entries]: [string, any]) => {
@@ -70,7 +76,9 @@ export function useDeviceMonitor() {
           const arr = Array.isArray(entries) ? entries : [entries];
           arr.forEach((entry: any) => {
             const deviceId = entry.deviceId || key;
+            presentDeviceIds.add(deviceId);
             const existing = devicesMapRef.current.get(deviceId);
+            const rejoined = !!(existing && !existing.isOnline && existing.lastLeftAt);
             devicesMapRef.current.set(deviceId, {
               deviceId,
               displayName: entry.displayName || existing?.displayName || 'Unknown',
@@ -78,9 +86,22 @@ export function useDeviceMonitor() {
               deviceModel: entry.deviceModel || existing?.deviceModel || 'Unknown Device',
               isOnline: true,
               lastSeen: entry.lastSeen || now,
+              lastLeftAt: existing?.lastLeftAt,
+              rejoinCount: (existing?.rejoinCount || 0) + (rejoined ? 1 : 0),
               currentRoomCode: entry.currentRoomCode !== undefined ? entry.currentRoomCode : (existing?.currentRoomCode || null),
             });
           });
+        });
+
+        // Mark cached devices not currently present as offline without removing them
+        devicesMapRef.current.forEach((existing, id) => {
+          if (!presentDeviceIds.has(id) && existing.isOnline) {
+            devicesMapRef.current.set(id, {
+              ...existing,
+              isOnline: false,
+              lastLeftAt: existing.lastLeftAt || now,
+            });
+          }
         });
 
         saveAndEmit();
@@ -91,6 +112,7 @@ export function useDeviceMonitor() {
         arr.forEach((entry: any) => {
           const deviceId = entry.deviceId || key;
           const existing = devicesMapRef.current.get(deviceId);
+          const rejoined = !!(existing && !existing.isOnline);
           devicesMapRef.current.set(deviceId, {
             deviceId,
             displayName: entry.displayName || existing?.displayName || 'Unknown',
@@ -98,22 +120,35 @@ export function useDeviceMonitor() {
             deviceModel: entry.deviceModel || existing?.deviceModel || 'Unknown Device',
             isOnline: true,
             lastSeen: Date.now(),
+            lastLeftAt: existing?.lastLeftAt,
+            rejoinCount: (existing?.rejoinCount || 0) + (rejoined ? 1 : 0),
             currentRoomCode: entry.currentRoomCode !== undefined ? entry.currentRoomCode : (existing?.currentRoomCode || null),
           });
         });
         saveAndEmit();
       })
-      .on('presence', { event: 'leave' }, ({ key }: any) => {
+      .on('presence', { event: 'leave' }, ({ key, leftPresences }: any) => {
         if (key === 'dashboard_monitor') return;
-        // PERSISTENCE: Do NOT remove the device when phone locks or minimizes!
-        // We preserve the device entry so admin can inspect it anytime.
-        console.log('[DeviceMonitor] Device background/standby:', key);
-        const existing = devicesMapRef.current.get(key);
-        if (existing) {
-          devicesMapRef.current.set(key, {
-            ...existing,
-            lastSeen: Date.now(),
-          });
+        // PERSISTENCE: Do NOT remove the device when phone leaves/disconnects,
+        // but mark offline + lastLeftAt so bridge only retries once the user rejoins.
+        const now = Date.now();
+        const leftArr = Array.isArray(leftPresences) && leftPresences.length > 0 ? leftPresences : [{ deviceId: key }];
+        let changed = false;
+        leftArr.forEach((entry: any) => {
+          const deviceId = entry?.deviceId || key;
+          console.log('[DeviceMonitor] Device left presence:', deviceId);
+          const existing = devicesMapRef.current.get(deviceId);
+          if (existing) {
+            devicesMapRef.current.set(deviceId, {
+              ...existing,
+              isOnline: false,
+              lastLeftAt: now,
+              lastSeen: now,
+            });
+            changed = true;
+          }
+        });
+        if (changed) {
           saveAndEmit();
         }
       })
@@ -121,6 +156,7 @@ export function useDeviceMonitor() {
         const { senderId, timestamp, displayName, deviceModel, platform } = payload || {};
         if (senderId && senderId !== 'dashboard_monitor') {
           const existing = devicesMapRef.current.get(senderId);
+          const rejoined = !!(existing && !existing.isOnline);
           devicesMapRef.current.set(senderId, {
             deviceId: senderId,
             displayName: displayName || existing?.displayName || 'Unknown',
@@ -128,6 +164,8 @@ export function useDeviceMonitor() {
             deviceModel: deviceModel || existing?.deviceModel || 'Mobile Device',
             isOnline: true,
             lastSeen: timestamp || Date.now(),
+            lastLeftAt: existing?.lastLeftAt,
+            rejoinCount: (existing?.rejoinCount || 0) + (rejoined ? 1 : 0),
             currentRoomCode: existing?.currentRoomCode || null,
           });
           saveAndEmit();

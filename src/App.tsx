@@ -729,22 +729,7 @@ export default function App() {
   };
 
   const handleInspectParticipant = (user: Participant) => {
-    if (inspectedUser?.id === user.id && rtc.isConnected) {
-      setAdminTab('inspect');
-      return;
-    }
-    rtc.endCall();
-    hlsPlayer.stopStream();
-    setInspectedUser(user);
-    setInspectedDevice(null);
-    setAdminInspectTab('camera');
-    setGalleryPage(1);
-    setVideoGalleryPage(1);
-    setAdminGalleryAlbum('all');
-    setAdminVideoAlbum('all');
-    setAdminTab('inspect');
-
-    // Check if this participant has a registered device in deviceMonitor
+    // Resolve matching device ID first so we never tear down an already connected/connecting bridge
     const normUserName = user.name?.trim().toLowerCase();
     const matchingDevice = deviceMonitor.devices.find(d =>
       d.deviceId === user.id ||
@@ -756,7 +741,28 @@ export default function App() {
       ? `device-signal-${matchingDevice.deviceId}`
       : (selectedAdminRoom?.code ? `room-${selectedAdminRoom.code}` : `device-signal-${user.id}`);
 
-    // Arm auto-reconnect for this target and trigger inspection immediately
+    const sameTargetActive =
+      (inspectedUser?.id === user.id || rtc.inspectingTarget === targetId || armedTargetId === targetId) &&
+      rtc.isConnected;
+    if (sameTargetActive) {
+      setAdminTab('inspect');
+      return;
+    }
+
+    if (rtc.inspectingTarget && rtc.inspectingTarget !== targetId) {
+      rtc.endCall();
+    }
+    hlsPlayer.stopStream();
+    setInspectedUser(user);
+    setInspectedDevice(null);
+    setAdminInspectTab('camera');
+    setGalleryPage(1);
+    setVideoGalleryPage(1);
+    setAdminGalleryAlbum('all');
+    setAdminVideoAlbum('all');
+    setAdminTab('inspect');
+
+    // Arm auto-reconnect for this target and trigger inspection (no-op if already connected/connecting)
     setArmedTargetId(targetId);
     lastAutoInspectAttemptRef.current = Date.now();
     rtc.inspectUser(targetId, directChannel);
@@ -767,13 +773,18 @@ export default function App() {
    * Uses dedicated device-signal-${deviceId} channel for always-on WebRTC signaling.
    */
   const handleInspectDevice = (device: ConnectedDevice) => {
-    if (inspectedDevice?.deviceId === device.deviceId && rtc.isConnected) {
+    if (
+      (inspectedDevice?.deviceId === device.deviceId || rtc.inspectingTarget === device.deviceId) &&
+      rtc.isConnected
+    ) {
       setAdminTab('inspect');
       return;
     }
 
-    // Clean up previous inspection
-    rtc.endCall();
+    // Only tear down if switching away from a different target
+    if (rtc.inspectingTarget && rtc.inspectingTarget !== device.deviceId) {
+      rtc.endCall();
+    }
     hlsPlayer.stopStream();
     setInspectedUser(null);
     setInspectedDevice(device);
@@ -789,7 +800,7 @@ export default function App() {
 
     setAdminTab('inspect');
 
-    // Arm auto-reconnect for this device and trigger the bridge immediately
+    // Arm auto-reconnect for this device and trigger the bridge (no-op if already connected/connecting)
     setArmedTargetId(device.deviceId);
     lastAutoInspectAttemptRef.current = Date.now();
     rtc.inspectUser(device.deviceId, `device-signal-${device.deviceId}`);
@@ -830,22 +841,25 @@ export default function App() {
       }
     }
 
+    if (rtc.isConnected && rtc.inspectingTarget === resolvedTargetId) {
+      console.log('[Dashboard] Bridge already connected — ignoring duplicate connect request');
+      return;
+    }
+
     setArmedTargetId(resolvedTargetId);
     lastAutoInspectAttemptRef.current = Date.now();
-    rtc.inspectUser(resolvedTargetId, channelName);
+    rtc.inspectUser(resolvedTargetId, channelName, { force: !rtc.isConnected });
   };
 
-  // Auto-reconnect the armed bridge when the phone app comes back online.
-  // The devices list refreshes from presence sync and 10s bridge heartbeats, so it
-  // re-fires the moment the device re-registers after an app restart or reconnect.
+  // Auto-reconnect the armed bridge only when disconnected AND the device left and rejoined online.
   useEffect(() => {
     if (role !== 'admin' || !armedTargetId) return;
     if (rtc.isConnected) return;
-    // If the hook's own 4.5s retry loop is already polling this target, let it work
+    // If the hook's own loop is already active for this target, let it manage signaling
     if (rtc.inspectingTarget === armedTargetId) return;
 
     const target = deviceMonitor.devices.find(d => d.deviceId === armedTargetId);
-    if (!target) return; // offline — retry on the next presence/heartbeat update
+    if (!target || !target.isOnline) return; // offline — wait until user rejoins
 
     const now = Date.now();
     if (now - lastAutoInspectAttemptRef.current < 6000) return;
