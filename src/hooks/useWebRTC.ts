@@ -378,7 +378,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   };
 
   // Request photo gallery list from peer on demand (queues until DataChannel opens if connecting)
-  const requestRemoteGallery = () => {
+  const requestRemoteGallery = (force = false) => {
     galleryNextCursorRef.current = null;
     setHasMoreGallery(false);
     setIsLoadingMoreGallery(false);
@@ -386,7 +386,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
       pendingGalleryRequestRef.current = false;
       dataChannelRef.current.send(JSON.stringify({
-        type: 'GET_GALLERY'
+        type: 'GET_GALLERY',
+        force,
       }));
     } else {
       pendingGalleryRequestRef.current = true;
@@ -406,7 +407,7 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
   };
 
   // Request video gallery list from peer on demand (queues until DataChannel opens if connecting)
-  const requestRemoteVideos = () => {
+  const requestRemoteVideos = (force = false) => {
     videosNextCursorRef.current = null;
     setHasMoreVideos(false);
     setIsLoadingMoreVideos(false);
@@ -414,7 +415,8 @@ export function useWebRTC({ roomCode, userId, userName, channelName }: WebRTCHoo
     if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {
       pendingVideosRequestRef.current = false;
       dataChannelRef.current.send(JSON.stringify({
-        type: 'GET_VIDEOS'
+        type: 'GET_VIDEOS',
+        force,
       }));
     } else {
       pendingVideosRequestRef.current = true;

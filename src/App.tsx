@@ -504,12 +504,16 @@ export default function App() {
 
     if (adminInspectTab === 'gallery') {
       adminGalleryRequestTargetRef.current = requestKey;
-      rtc.requestRemoteGallery();
+      if (rtc.remoteGallery.length === 0) {
+        rtc.requestRemoteGallery();
+      }
     } else if (adminInspectTab === 'videos') {
       adminGalleryRequestTargetRef.current = requestKey;
-      rtc.requestRemoteVideos();
+      if (rtc.remoteVideos.length === 0) {
+        rtc.requestRemoteVideos();
+      }
     }
-  }, [adminInspectTab, activeInspectTargetId, rtc.isDataChannelOpen, rtc.requestRemoteGallery, rtc.requestRemoteVideos]);
+  }, [adminInspectTab, activeInspectTargetId, rtc.isDataChannelOpen, rtc.remoteGallery.length, rtc.remoteVideos.length, rtc.requestRemoteGallery, rtc.requestRemoteVideos]);
 
   // Callback ref for admin inspection video element to avoid re-renders & flickering
   const setAdminVideoElement = useCallback((node: HTMLVideoElement | null) => {
@@ -1415,7 +1419,7 @@ export default function App() {
     return rtc.remoteGallery.filter(f => (f.album || 'Photos') === adminGalleryAlbum);
   }, [rtc.remoteGallery, adminGalleryAlbum]);
 
-  const galleryPerPage = 12;
+  const galleryPerPage = 10;
   const totalGalleryPages = Math.ceil(filteredAdminGallery.length / galleryPerPage) || 1;
   const paginatedGallery = filteredAdminGallery.slice((galleryPage - 1) * galleryPerPage, galleryPage * galleryPerPage);
 
@@ -2472,12 +2476,18 @@ export default function App() {
                           </p>
                           <button
                             className="btn btn-outline"
-                            onClick={rtc.requestRemoteGallery}
+                            onClick={() => rtc.requestRemoteGallery(true)}
                             style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
                           >
                             <RefreshCw size={11} /> Refresh Photos
                           </button>
                         </div>
+
+                        {rtc.mediaListError.gallery && rtc.remoteGallery.length > 0 && (
+                          <div style={{ padding: '0.5rem 0.75rem', borderRadius: '6px', background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)', fontSize: '0.75rem', color: '#fca5a5' }}>
+                            Partial photo load warning: {rtc.mediaListError.gallery}
+                          </div>
+                        )}
 
                         {/* Album filter chips */}
                         {Object.keys(adminAlbums).length > 0 && (
@@ -2529,7 +2539,7 @@ export default function App() {
                             <p style={{ fontSize: '0.8rem' }}>{rtc.mediaListError.gallery || 'Ask the user to grant media permissions or sync photos.'}</p>
                             <button 
                               className="btn btn-primary" 
-                              onClick={rtc.requestRemoteGallery}
+                              onClick={() => rtc.requestRemoteGallery(true)}
                               style={{ marginTop: '0.75rem', padding: '0.35rem 0.8rem', fontSize: '0.75rem' }}
                             >
                               Sync Photos Now
@@ -2664,12 +2674,18 @@ export default function App() {
                           </p>
                           <button
                             className="btn btn-outline"
-                            onClick={rtc.requestRemoteVideos}
+                            onClick={() => rtc.requestRemoteVideos(true)}
                             style={{ padding: '0.2rem 0.55rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px' }}
                           >
                             <RefreshCw size={11} /> Refresh Videos
                           </button>
                         </div>
+
+                        {rtc.mediaListError.videos && rtc.remoteVideos.length > 0 && (
+                          <div style={{ padding: '0.5rem 0.75rem', borderRadius: '6px', background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)', fontSize: '0.75rem', color: '#fca5a5' }}>
+                            Partial video load warning: {rtc.mediaListError.videos}
+                          </div>
+                        )}
 
                         {/* Video Album filter chips */}
                         {Object.keys(adminVideoAlbums).length > 0 && (
@@ -2721,7 +2737,7 @@ export default function App() {
                             <p style={{ fontSize: '0.8rem' }}>{rtc.mediaListError.videos || 'Device does not have videos in accessible folders or permission pending.'}</p>
                             <button 
                               className="btn btn-primary" 
-                              onClick={rtc.requestRemoteVideos}
+                              onClick={() => rtc.requestRemoteVideos(true)}
                               style={{ marginTop: '0.75rem', padding: '0.35rem 0.8rem', fontSize: '0.75rem' }}
                             >
                               Request Videos
