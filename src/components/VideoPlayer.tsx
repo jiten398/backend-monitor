@@ -18,6 +18,50 @@ interface VideoPlayerProps {
   onTimeUpdate: (ts: number) => void;
 }
 
+function resolveCinemaOsWebUrl(rawUrl: string): string {
+  if (!rawUrl) return rawUrl;
+  const lower = rawUrl.toLowerCase();
+
+  let target = rawUrl.split('#')[0];
+  if (!lower.includes('cinemaos.tech')) {
+    const tvStreamo =
+      target.match(/\/series\/(\d+)[^?#]*[?&]season=(\d+)[^#]*?[?&]episode=(\d+)/i) ||
+      target.match(/\/series\/(\d+)[^?#]*[?&]episode=(\d+)[^#]*?[?&]season=(\d+)/i);
+    if (tvStreamo) {
+      const reversed = target.includes('episode=') && target.indexOf('episode=') < target.indexOf('season=');
+      const season = reversed ? tvStreamo[3] : tvStreamo[2];
+      const ep = reversed ? tvStreamo[2] : tvStreamo[3];
+      target = `https://cinemaos.tech/player/${tvStreamo[1]}/${season}/${ep}`;
+    } else {
+      const tvPath = target.match(/\/tv\/(\d+)\/(\d+)\/(\d+)/i);
+      if (tvPath) {
+        target = `https://cinemaos.tech/player/${tvPath[1]}/${tvPath[2]}/${tvPath[3]}`;
+      } else {
+        const movieMatch = target.match(/\/movies?\/(\d+)/i);
+        if (movieMatch) {
+          target = `https://cinemaos.tech/player/${movieMatch[1]}`;
+        }
+      }
+    }
+  }
+
+  if (target.toLowerCase().includes('cinemaos.tech/player/')) {
+    try {
+      const parsed = new URL(target);
+      if (!parsed.searchParams.has('theme')) parsed.searchParams.set('theme', '7c3aed');
+      if (!parsed.searchParams.has('title')) parsed.searchParams.set('title', 'false');
+      if (!parsed.searchParams.has('poster')) parsed.searchParams.set('poster', 'false');
+      if (!parsed.searchParams.has('nextButton')) parsed.searchParams.set('nextButton', 'false');
+      if (!parsed.searchParams.has('autoNext')) parsed.searchParams.set('autoNext', 'false');
+      return parsed.toString();
+    } catch {
+      return target;
+    }
+  }
+
+  return target;
+}
+
 export function VideoPlayer({
   videoUrl,
   videoType,
@@ -28,10 +72,18 @@ export function VideoPlayer({
   onTimeUpdate
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const cinemaIframeRef = useRef<HTMLIFrameElement>(null);
+  const cinemaCurrentTsRef = useRef<number>(0);
+  const lastCinemaBroadcastRef = useRef<number>(-1);
+  const lastCinemaPlaySentRef = useRef<boolean | null>(null);
   const ytPlayerContainerId = 'youtube-iframe-player';
   const ytPlayerRef = useRef<any>(null);
   const [ytReady, setYtReady] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const cinemaEmbedUrl = videoType === 'movie' ? resolveCinemaOsWebUrl(videoUrl) : '';
+  const isCinemaOsAny = videoType === 'movie' && cinemaEmbedUrl.toLowerCase().includes('cinemaos.tech');
+  const isCinemaOsPlayer = videoType === 'movie' && cinemaEmbedUrl.toLowerCase().includes('cinemaos.tech/player/');
 
   // Parse YouTube video ID
   const getYouTubeId = (url: string) => {
@@ -173,6 +225,55 @@ export function VideoPlayer({
   }, [isHost, videoType]);
 
 
+  // ==================== CINEMAOS EMBED PLAYER SYNC ====================
+
+  useEffect(() => {
+    cinemaCurrentTsRef.current = 0;
+    lastCinemaBroadcastRef.current = -1;
+    lastCinemaPlaySentRef.current = null;
+  }, [cinemaEmbedUrl]);
+
+  useEffect(() => {
+    if (videoType !== 'movie' || !isCinemaOsPlayer) return;
+
+    const handleCinemaMessage = ({ origin, data }: MessageEvent) => {
+      if (origin !== 'https://cinemaos.tech' || !data) return;
+      if (data.type === 'PLAYER_EVENT' && data.data) {
+        const { event, currentTime } = data.data;
+        if (typeof currentTime === 'number' && !Number.isNaN(currentTime)) {
+          cinemaCurrentTsRef.current = currentTime;
+          if (isHost && Math.abs(currentTime - lastCinemaBroadcastRef.current) >= 1) {
+            lastCinemaBroadcastRef.current = currentTime;
+            onTimeUpdate(currentTime);
+          }
+        }
+        if (isHost) {
+          if (event === 'play') onPlayPause(true);
+          else if (event === 'pause') onPlayPause(false);
+        }
+      }
+    };
+
+    window.addEventListener('message', handleCinemaMessage);
+    return () => window.removeEventListener('message', handleCinemaMessage);
+  }, [videoType, isCinemaOsPlayer, isHost, onPlayPause, onTimeUpdate]);
+
+  useEffect(() => {
+    if (isHost || videoType !== 'movie' || !isCinemaOsPlayer) return;
+    const win = cinemaIframeRef.current?.contentWindow;
+    if (!win) return;
+
+    if (lastCinemaPlaySentRef.current !== isPlaying) {
+      lastCinemaPlaySentRef.current = isPlaying;
+      win.postMessage({ command: isPlaying ? 'play' : 'pause' }, '*');
+    }
+
+    const drift = Math.abs(cinemaCurrentTsRef.current - targetTs);
+    if (targetTs >= 0 && drift > 5) {
+      win.postMessage({ command: 'seek', time: targetTs }, '*');
+    }
+  }, [isPlaying, targetTs, isHost, videoType, isCinemaOsPlayer]);
+
   // ==================== HTML5 RAW MP4 PLAYER SYNC ====================
 
   // Sync HTML5 raw video player states (for participant)
@@ -238,12 +339,22 @@ export function VideoPlayer({
           autoPlay={isPlaying}
           playsInline
         />
+      ) : videoType === 'movie' && isCinemaOsAny ? (
+        <iframe
+          ref={cinemaIframeRef}
+          src={cinemaEmbedUrl}
+          className="video-element"
+          style={{ width: '100%', height: '100%', border: 'none', aspectRatio: '16/9' }}
+          allowFullScreen
+          allow="autoplay; encrypted-media"
+          title="CinemaOS Player"
+        />
       ) : (
         <div className="empty-state">
           <AlertCircle size={36} color="var(--text-muted)" />
           <h3>No Synchronized Player Available</h3>
           <p style={{ maxWidth: '400px', marginTop: '0.5rem' }}>
-            Viewing direct web streams is handled by custom browser frames. For synchronized watch sync testing, please load a YouTube URL or a raw MP4 link.
+            Please load a YouTube URL, CinemaOS player link, or raw MP4 link.
           </p>
           <div style={{ marginTop: '1rem', color: 'var(--color-accent)', fontSize: '0.85rem' }}>
             URL Loaded: <code style={{ color: 'var(--text-secondary)' }}>{videoUrl}</code>

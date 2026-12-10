@@ -164,6 +164,13 @@ const detectVideoType = (url: string): 'youtube' | 'mp4' | 'movie' | 'music' | '
     lower.includes('video/mp4')
   ) return 'mp4';
 
+  if (
+    lower.includes('cinemaos.tech') ||
+    lower.includes('streamo.') ||
+    lower.includes('movy.sx') ||
+    lower.includes('player.videasy.to')
+  ) return 'movie';
+
   return 'unsupported';
 };
 
@@ -1577,7 +1584,7 @@ export default function App() {
               ) : (
                 <div>
                   <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block', marginBottom: '0.4rem', fontWeight: 600 }}>
-                    VIDEO URL (YouTube or Raw MP4 link)
+                    VIDEO URL (YouTube, CinemaOS, or Raw MP4 link)
                   </label>
                   <input
                     type="text"
