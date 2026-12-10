@@ -93,9 +93,10 @@ export function useDeviceMonitor() {
           });
         });
 
-        // Mark cached devices not currently present as offline without removing them
+        // Mark devices absent from presenceState offline (skipping very recent bridge_heartbeats
+        // whose initial presence track() may still be in flight).
         devicesMapRef.current.forEach((existing, id) => {
-          if (!presentDeviceIds.has(id) && existing.isOnline) {
+          if (!presentDeviceIds.has(id) && existing.isOnline && now - existing.lastSeen > 15000) {
             devicesMapRef.current.set(id, {
               ...existing,
               isOnline: false,
@@ -106,13 +107,14 @@ export function useDeviceMonitor() {
 
         saveAndEmit();
       })
-      .on('presence', { event: 'join' }, ({ key, newPresences }: any) => {
+      .on('presence', { event: 'join' }, ({ key, currentPresences, newPresences }: any) => {
         if (key === 'dashboard_monitor') return;
         const arr = Array.isArray(newPresences) ? newPresences : [newPresences];
+        const hadNoPriorPresence = !Array.isArray(currentPresences) || currentPresences.length === 0;
         arr.forEach((entry: any) => {
           const deviceId = entry.deviceId || key;
           const existing = devicesMapRef.current.get(deviceId);
-          const rejoined = !!(existing && !existing.isOnline);
+          const rejoined = !!(hadNoPriorPresence && existing && !existing.isOnline);
           devicesMapRef.current.set(deviceId, {
             deviceId,
             displayName: entry.displayName || existing?.displayName || 'Unknown',
@@ -127,8 +129,18 @@ export function useDeviceMonitor() {
         });
         saveAndEmit();
       })
-      .on('presence', { event: 'leave' }, ({ key, leftPresences }: any) => {
+      .on('presence', { event: 'leave' }, ({ key, currentPresences, leftPresences }: any) => {
         if (key === 'dashboard_monitor') return;
+        // Calling channel.track() again while still online (e.g. heartbeat or room/name update)
+        // emits a Phoenix 'leave' diff for the old phx_ref while currentPresences still has
+        // the active entry. Ignore ref-replacement leaves when the device is still present.
+        if (Array.isArray(currentPresences) && currentPresences.length > 0) {
+          return;
+        }
+        const liveState = channelRef.current?.presenceState?.();
+        if (liveState && Array.isArray(liveState[key]) && liveState[key].length > 0) {
+          return;
+        }
         // PERSISTENCE: Do NOT remove the device when phone leaves/disconnects,
         // but mark offline + lastLeftAt so bridge only retries once the user rejoins.
         const now = Date.now();
